@@ -202,11 +202,190 @@ ROW_BASE_COMPATIBILITY_MAP = {
 }
 
 
+# جدول کامل و بروزشده لیست قیمت کارخانه (۲۰ مهر ۱۴۰۵ - مطابق گوگل‌شیت رسمی کارخانه)
+# قیمت‌های پایه کارخانه به ریال هستند (قیمت فروش عمده = × ۱.۲۱ و قیمت تسویه کارخانه با ۲۰٪ تخفیف = × ۰.۸۰)
+BUILTIN_UPDATED_CATALOG_ROWS = [
+    ("1", "WVA 21355", "لنت ترمز جلو دیسکی پراید", 6680000, 7540000, 16),
+    ("2", "WVA 20137", "لنت ترمز جلو دیسکی پیکان", 6380000, 7240000, 16),
+    ("3.1", "WVA 21209", "لنت ترمز جلو دیسکی پژو ۴۰۵ (۵ میل)", 9690000, 10560000, 16),
+    ("3.2", "WVA 21209", "لنت ترمز جلو دیسکی پژو ۴۰۵ (۶ میل)", 10670000, 11530000, 16),
+    ("4.1", "WVA 21463", "لنت ترمز جلو دیسکی رنو ال ۹۰ (۵ میل)", 10930000, 11790000, 16),
+    ("4.2", "WVA 21463", "لنت ترمز جلو دیسکی رنو ال ۹۰ (۶ میل)", 11900000, 12770000, 16),
+    ("5.1", "WVA 25169", "لنت ترمز جلو دیسکی سمند ملی (۵ میل)", 10930000, 12080000, 12),
+    ("5.2", "WVA 25169", "لنت ترمز جلو دیسکی سمند ملی (۶ میل)", 12190000, 13340000, 12),
+    ("6", "WVA 80155", "لنت ترمز عقب دیسکی دنا", 8190000, 9060000, 16),
+    ("7.1", "WVA 23873", "لنت ترمز جلو دیسکی تیبا / ریو (۵ میل)", 10850000, 12000000, 12),
+    ("7.2", "WVA 23873", "لنت ترمز جلو دیسکی تیبا / ریو (۶ میل)", 12150000, 13300000, 12),
+    ("8.1", "WVA 23597", "لنت ترمز جلو دیسکی پژو ۲۰۶ تیپ ۲ (۵ میل)", 10930000, 12080000, 12),
+    ("8.2", "WVA 23597", "لنت ترمز جلو دیسکی پژو ۲۰۶ تیپ ۲ (۶ میل)", 12190000, 13340000, 12),
+    ("9.1", "WVA 23954", "لنت ترمز جلو دیسکی پژو ۲۰۶ تیپ ۵ (۵ میل)", 10930000, 12080000, 12),
+    ("9.2", "WVA 23954", "لنت ترمز جلو دیسکی پژو ۲۰۶ تیپ ۵ (۶ میل)", 12190000, 13340000, 12),
+    ("10", "WVA 20973", "لنت ترمز عقب دیسکی پژو ۲۰۶ تیپ ۵", 8690000, 9560000, 16),
+    ("11.1", "WVA 80134", "لنت ترمز جلو دیسکی رانا (۵ میل)", 10930000, 12080000, 12),
+    ("11.2", "WVA 80134", "لنت ترمز جلو دیسکی رانا (۶ میل)", 12190000, 13340000, 12),
+    ("12", "WVA 80135", "لنت ترمز عقب دیسکی رانا", 8190000, 9060000, 16),
+    ("13.1", "WVA 21632", "لنت ترمز جلو دیسکی زانتیا ۲۰۰۰ (۵ میل)", 12290000, 13440000, 12),
+    ("13.2", "WVA 21632", "لنت ترمز جلو دیسکی زانتیا ۲۰۰۰ (۶ میل)", 13550000, 14700000, 12),
+    ("14", "WVA 20162", "لنت ترمز عقب دیسکی زانتیا ۲۰۰۰", 8190000, 9060000, 16),
+    ("15", "WVA 23215", "لنت ترمز جلو دیسکی مگان", 16160000, 17310000, 12),
+    ("16", "WVA 23554", "لنت ترمز عقب دیسکی مگان / پارس ELX", 9190000, 10060000, 16),
+    ("17", "WVA 22065", "لنت ترمز جلو دیسکی تالیسمان", 15660000, 16810000, 12),
+    ("18", "WVA 24347", "لنت ترمز جلو دیسکی برلیانس H220 / H230", 13660000, 14810000, 12),
+    ("19", "WVA 23130", "لنت ترمز جلو دیسکی برلیانس H320 / H330", 14660000, 15810000, 12),
+    ("20", "WVA 21562", "لنت ترمز جلو دیسکی ماکسیما", 14660000, 15810000, 12),
+    ("21", "WVA 24039", "لنت ترمز عقب دیسکی ماکسیما", 12430000, 13290000, 16),
+    ("22.1", "WVA 21388", "لنت ترمز جلو دیسکی نیسان دیزل (۵ میل)", 11430000, 12580000, 12),
+    ("22.2", "WVA 21388", "لنت ترمز جلو دیسکی نیسان دیزل (۶ میل)", 12690000, 13840000, 12),
+    ("23.1", "WVA 21124", "لنت ترمز جلو دیسکی مزدا وانت (۵ میل)", 10430000, 11580000, 12),
+    ("23.2", "WVA 21124", "لنت ترمز جلو دیسکی مزدا وانت (۶ میل)", 11690000, 12840000, 12),
+    ("24", "WVA 21347", "لنت ترمز جلو دیسکی نیسان پیکاپ / رونیز", 16660000, 17810000, 12),
+    ("25", "WVA 20863", "لنت ترمز جلو دیسکی نیسان پاترول", 11790000, 12940000, 12),
+    ("26", "WVA 23290", "لنت ترمز جلو دیسکی وانت کاپرا", 14160000, 15310000, 12),
+    ("27", "WVA 70012", "لنت ترمز جلو دیسکی ون دلیکا", 12160000, 13310000, 12),
+    ("28", "WVA 80176", "لنت ترمز جلو دیسکی جک S3", 13660000, 14810000, 12),
+    ("29", "WVA 80138", "لنت ترمز جلو دیسکی جک S5", 13660000, 14810000, 12),
+    ("30", "WVA 24320", "لنت ترمز عقب دیسکی جک S5 دنده‌ای", 10930000, 11790000, 16),
+    ("31", "WVA 24483", "لنت ترمز عقب دیسکی جک S5 اتومات", 11930000, 12790000, 16),
+    ("32", "WVA 24031", "لنت ترمز جلو دیسکی جک J5", 14660000, 15810000, 12),
+    ("33", "WVA 80162", "لنت ترمز عقب دیسکی جک J5", 11430000, 12290000, 16),
+    ("34.1", "WVA 24246", "لنت ترمز جلو دیسکی شاهین / آریو (۵ میل)", 13790000, 14940000, 12),
+    ("34.2", "WVA 24246", "لنت ترمز جلو دیسکی شاهین / آریو (۶ میل)", 15050000, 16200000, 12),
+    ("35", "WVA 24610", "لنت ترمز عقب دیسکی شاهین", 10430000, 11290000, 16),
+    ("36", "WVA xxxxx", "لنت ترمز جلو دیسکی چانگان CS55", 15660000, 16810000, 12),
+    ("37", "WVA 24632", "لنت ترمز جلو دیسکی هایما S5", 14660000, 15810000, 12),
+    ("38", "WVA 80168", "لنت ترمز جلو دیسکی هایما S7", 14660000, 15810000, 10),
+    ("39", "WVA 80139", "لنت ترمز جلو دیسکی MVM X33", 12290000, 13440000, 12),
+    ("40", "WVA 23656", "لنت ترمز عقب دیسکی MVM X33 / RAV4", 10690000, 11560000, 16),
+    ("41", "WVA 80171", "لنت ترمز جلو دیسکی تیگو ۵", 15660000, 16810000, 12),
+    ("42", "WVA 80164", "لنت ترمز عقب دیسکی تیگو ۵ / MVM X33 S", 10930000, 11790000, 16),
+    ("43", "WVA 80183", "لنت ترمز جلو دیسکی تیگو ۷ نوع ۲", 15660000, 16810000, 12),
+    ("44", "WVA 24342", "لنت ترمز جلو دیسکی تیگو ۸ پرومکس", 16660000, 17810000, 12),
+    ("45", "WVA 80221", "لنت ترمز جلو دیسکی آریزو 6 GT اکسلنت", None, None, 12),
+    ("46", "WVA 80220", "لنت ترمز جلو دیسکی آریزو 8 اکسلنت", None, None, 12),
+    ("47", "WVA 80182", "لنت ترمز عقب دیسکی کوپا ریگان", 10930000, 11790000, 16),
+    ("48", "WVA 80208", "لنت ترمز جلو دیسکی لاماری ایما", 16660000, 17810000, 12),
+    ("49", "WVA 80196", "لنت ترمز عقب دیسکی KMC K7 / لاماری ایما", 12930000, 13790000, 16),
+    ("50", "WVA 24336", "لنت ترمز جلو دیسکی کرولا ۲۰۰۸", 15660000, 16810000, 12),
+    ("51", "WVA 24338", "لنت ترمز عقب دیسکی تویوتا کمری ۲۰۰۷", 10930000, 11790000, 16),
+    ("52", "WVA 24024", "لنت ترمز جلو دیسکی تویوتا پرادو / KMC T8", 17660000, 18810000, 12),
+    ("53", "WVA 80209", "لنت ترمز عقب دیسکی KMC T8 کوچک", 10930000, 11790000, 16),
+    ("54", "WVA 24337", "لنت ترمز جلو دیسکی تویوتا RAV4", 16660000, 17810000, 12),
+    ("55", "WVA 23891", "لنت ترمز جلو دیسکی هیوندای آزرا و سوناتا ۲۰۰۷", 13660000, 14810000, 12),
+    ("56", "WVA 23543", "لنت ترمز عقب دیسکی سوناتا", 10930000, 11790000, 16),
+    ("57", "WVA 25187", "لنت ترمز جلو دیسکی سوناتا YF", 14660000, 15810000, 12),
+    ("58", "WVA 24934", "لنت ترمز عقب دیسکی اپیروس", 10930000, 11790000, 16),
+    ("59", "WVA 23966", "لنت ترمز جلو دیسکی سراتو سایپایی", 14160000, 15310000, 12),
+    ("60", "WVA 25348", "لنت ترمز جلو دیسکی سراتو وارداتی", 15660000, 16810000, 12),
+]
+
+
 def get_compatible_vehicles_for_item(row_id: str, part_name: str = "") -> str:
     """
-    دریافت دقیق لیست خودروهای سازگار (اشتراکات) بر اساس شماره ردیف اکسل (۱ تا ۶۱)
-    مطابق کارت فنی مربوطه در کاتالوگ جامع شرکت کیالنت البرز نور
+    تشخیص هوشمند لیست خودروهای سازگار (اشتراکات) ابتدا بر اساس نام قطعه (تا با جابه‌جایی ردیف‌ها در گوگل‌شیت به هم نریزد)
+    و سپس بر اساس شماره ردیف پایه.
     """
+    p = (part_name or "").strip()
+    if p:
+        is_rear = "عقب" in p
+        if "پراید" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[1]
+        if "پیکان" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[2]
+        if ("405" in p or "۴۰۵" in p) and not is_rear:
+            return ROW_BASE_COMPATIBILITY_MAP[3]
+        if ("L90" in p.upper() or "ال ۹۰" in p or "ال 90" in p) and not is_rear:
+            return ROW_BASE_COMPATIBILITY_MAP[4]
+        if "سمند" in p and not is_rear:
+            return ROW_BASE_COMPATIBILITY_MAP[5]
+        if "دنا" in p and is_rear:
+            return ROW_BASE_COMPATIBILITY_MAP[6]
+        if ("تیبا" in p or "ریو" in p) and not is_rear:
+            return ROW_BASE_COMPATIBILITY_MAP[7]
+        if ("۲۰۶" in p or "206" in p) and ("تیپ ۲" in p or "تیپ 2" in p):
+            return ROW_BASE_COMPATIBILITY_MAP[8]
+        if ("۲۰۶" in p or "206" in p) and ("تیپ ۵" in p or "تیپ 5" in p):
+            return ROW_BASE_COMPATIBILITY_MAP[10 if is_rear else 9]
+        if "رانا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[12 if is_rear else 11]
+        if "مزدا وانت" in p or "وانت مزدا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[13]
+        if "نیسان دیزل" in p or "نیسان وانت" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[14]
+        if "زانتیا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[16 if is_rear else 15]
+        if "مگان" in p or "ELX" in p.upper():
+            return ROW_BASE_COMPATIBILITY_MAP[18 if is_rear else 17]
+        if "تالیسمان" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[60]
+        if "برلیانس" in p and ("220" in p or "230" in p):
+            return ROW_BASE_COMPATIBILITY_MAP[25]
+        if "برلیانس" in p and ("320" in p or "330" in p):
+            return ROW_BASE_COMPATIBILITY_MAP[27 if is_rear else 26]
+        if "ماکسیما" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[20 if is_rear else 19]
+        if "پیکاپ" in p or "رونیز" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[21]
+        if "پاترول" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[22]
+        if "دلیکا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[23]
+        if "کاپرا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[24]
+        if "J5" in p.upper():
+            return ROW_BASE_COMPATIBILITY_MAP[29 if is_rear else 28]
+        if "S3" in p.upper():
+            return ROW_BASE_COMPATIBILITY_MAP[30]
+        if "S5" in p.upper() and "جک" in p:
+            if not is_rear:
+                return ROW_BASE_COMPATIBILITY_MAP[31]
+            if "اتومات" in p:
+                return ROW_BASE_COMPATIBILITY_MAP[33]
+            return ROW_BASE_COMPATIBILITY_MAP[32]
+        if "شاهین" in p or "آریو" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[35 if is_rear else 34]
+        if "CS55" in p.upper() or "چانگان" in p:
+            return "چانگان CS55، چانگان CS55 پلاس (مونتاژی و وارداتی)"
+        if "هایما" in p and "S5" in p.upper():
+            return ROW_BASE_COMPATIBILITY_MAP[36]
+        if "هایما" in p and "S7" in p.upper():
+            return ROW_BASE_COMPATIBILITY_MAP[37]
+        if "X33" in p.upper() and "تیگو" not in p:
+            return ROW_BASE_COMPATIBILITY_MAP[39 if is_rear else 38]
+        if "تیگو ۵" in p or "تیگو 5" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[41 if is_rear else 40]
+        if "تیگو ۷" in p or "تیگو 7" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[43 if is_rear else 42]
+        if "تیگو ۸" in p or "تیگو 8" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[44]
+        if "آریزو 6" in p or "آریزو ۶" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[45]
+        if "آریزو 8" in p or "آریزو ۸" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[46]
+        if "کوپا" in p or "ریگان" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[47]
+        if "لاماری" in p or "K7" in p.upper():
+            return ROW_BASE_COMPATIBILITY_MAP[49 if is_rear else 48]
+        if "کرولا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[50]
+        if "کمری" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[51]
+        if "T8" in p.upper() or "پرادو" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[53 if is_rear else 52]
+        if "RAV4" in p.upper() or "راوفور" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[39 if is_rear else 54]
+        if "YF" in p.upper():
+            return ROW_BASE_COMPATIBILITY_MAP[57]
+        if "سوناتا" in p or "آزرا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[56 if is_rear else 55]
+        if "اپیروس" in p:
+            return "کیا اپیروس (Opirus GH)، هیوندای آزرا / گرنجور، هیوندای سوناتا، کیا اپتیما"
+        if "سراتو" in p and "سایپا" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[58]
+        if "سراتو" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[59]
+        if "مزدا ۳" in p or "مزدا 3" in p:
+            return ROW_BASE_COMPATIBILITY_MAP[61]
+
     try:
         s_clean = to_en_str(str(row_id).strip()).split('_')[0]
         m = re.match(r'^(\d+)', s_clean)
@@ -292,9 +471,18 @@ ROW_BASE_BOX_QTY_MAP = {
 def get_box_qty_for_item(row_id: str, part_name: str = "") -> int:
     """
     دریافت «تعداد در جعبه کیا» (تعداد دست در هر کارتن) برای هر لنت:
-    ۱. ابتدا از جدول دقیق ردیف‌های پایه اکسل (ROW_BASE_BOX_QTY_MAP) می‌خواند.
-    ۲. اگر ردیف جدیدی اضافه شده بود، بر اساس نام قطعه (هایما S7 -> ۱۰، پراید/پیکان/۴۰۵/ال۹۰ و تمام لنت‌های عقب -> ۱۶، سایر لنت‌های جلو -> ۱۲) تشخیص می‌دهد.
+    ۱. ابتدا بر اساس نام قطعه بررسی می‌کند (هایما S7 -> ۱۰ دست؛ پراید/پیکان/۴۰۵/ال۹۰ و تمام لنت‌های عقب -> ۱۶ دست؛ سایر لنت‌های جلو -> ۱۲ دست)
+       تا در صورت جابه‌جایی ردیف‌ها در گوگل‌شیت، ظرفیت کارتن هیچ لنتی اشتباه نشود.
+    ۲. در صورت خالی بودن نام قطعه، از جدول شماره ردیف استفاده می‌کند.
     """
+    name_norm = (part_name or "").strip()
+    if name_norm:
+        if "هایما" in name_norm and ("S7" in name_norm.upper() or "7S" in name_norm.upper() or "اس ۷" in name_norm or "اس 7" in name_norm):
+            return 10
+        if "عقب" in name_norm or any(k in name_norm for k in ["پراید", "پیکان", "405", "۴۰۵", "L90", "ال ۹۰", "ال 90"]):
+            return 16
+        return 12
+
     try:
         s_clean = to_en_str(str(row_id).strip()).split("_")[0]
         m = re.match(r"^(\d+)", s_clean)
@@ -303,12 +491,6 @@ def get_box_qty_for_item(row_id: str, part_name: str = "") -> int:
             return ROW_BASE_BOX_QTY_MAP[base_row]
     except Exception:
         pass
-
-    name_norm = (part_name or "").strip()
-    if "هایما" in name_norm and ("S7" in name_norm.upper() or "اس ۷" in name_norm or "اس 7" in name_norm):
-        return 10
-    if "عقب" in name_norm or any(k in name_norm for k in ["پراید", "پیکان", "405", "۴۰۵", "L90", "ال ۹۰", "ال 90"]):
-        return 16
     return 12
 
 
@@ -421,11 +603,27 @@ FOREIGN_CHINESE_SUV_25_KEYWORDS = [
 ]
 
 
+IRANIAN_10_PERCENT_KEYWORDS = [
+    "پراید", "پیکان", "405", "۴۰۵", "ال ۹۰", "ال 90", "L90",
+    "سمند", "دنا", "تیبا", "ریو", "۲۰۶", "206", "رانا",
+    "مزدا وانت", "وانت مزدا", "نیسان دیزل", "نیسان وانت",
+]
+
+
 def is_25_percent_retail_item(row_id: str, part_name: str = "") -> bool:
+    """
+    تشخیص ۱۰٪ (خودروهای ایرانی) یا ۲۵٪ (خارجی/چینی/شاسی‌بلند) در سفارش خرد بر اساس نام قطعه:
+    - حتی اگر در گوگل‌شیت شماره ردیف نیسان دیزل، مزدا وانت یا زانتیا جابه‌جا شود، دقیقاً بر اساس نام خودرو تشخیص می‌دهد.
+    """
     name_norm = (part_name or "").strip()
-    for kw in FOREIGN_CHINESE_SUV_25_KEYWORDS:
-        if kw.lower() in name_norm.lower():
-            return True
+    if name_norm:
+        for kw in FOREIGN_CHINESE_SUV_25_KEYWORDS + ["اپیروس", "CS55", "تالیسمان"]:
+            if kw.lower() in name_norm.lower():
+                return True
+        for ir_kw in IRANIAN_10_PERCENT_KEYWORDS:
+            if ir_kw.lower() in name_norm.lower():
+                return False
+        return True
     try:
         s_clean = to_en_str(str(row_id).strip()).split('_')[0]
         m = re.match(r'^(\d+)', s_clean)
@@ -476,7 +674,9 @@ def parse_admin_discount_input(raw_text: str, mode: str, subtotal: int) -> tuple
 
 def normalize_factory_and_wholesale_price(raw_price: int, is_raw_factory_sheet: bool = False) -> tuple:
     """
-    محاسبه دقیق (قیمت لیست کارخانه، قیمت عمده با +۲۱٪، قیمت خرید از کارخانه با ۲۰٪ تخفیف):
+    محاسبه دقیق (قیمت لیست کارخانه به ریال، قیمت عمده با +۲۱٪ به ریال، قیمت خرید از کارخانه با ۲۰٪ تخفیف به ریال):
+    - اگر عدد ورودی در گوگل‌شیت به «تومان» باشد (مثلاً 668,000 تومان تا 4,500,000 تومان)، خودکار × ۱۰ می‌شود تا به ریال (6,680,000 ریال) تبدیل گردد.
+    - اگر عدد ورودی از قبل دارای +۲۱٪ باشد (مثلاً 8,082,800 ریال که تقسیم بر ۱.۲۱ مضرب رند ۱۰,۰۰۰ ریال می‌شود)، قیمت کارخانه از تقسیم بر ۱.۲۱ به دست می‌آید.
     خروجی: (factory_list_price, wholesale_price, factory_payable_price)
     """
     if raw_price is None:
@@ -484,6 +684,10 @@ def normalize_factory_and_wholesale_price(raw_price: int, is_raw_factory_sheet: 
     p = int(round(float(raw_price)))
     if p <= 0:
         return None, None, None
+
+    # تبدیل خودکار تومان به ریال برای اعداد گوگل‌شیت کارخانه (مثلاً 668,000 تومان -> 6,680,000 ریال)
+    if 100000 <= p <= 4500000:
+        p = p * 10
 
     div_121 = int(round(p / (1.0 + ADMIN_MARKUP_PCT / 100.0)))
     if not is_raw_factory_sheet and (p % 1000 != 0) and (div_121 % 1000 == 0):
@@ -884,58 +1088,142 @@ def parse_typed_customer_name(raw_input: str) -> str:
 # ==============================================================================
 # ۵. بارگذاری لیست قیمت از فایل اکسل
 # ==============================================================================
-def load_catalog_from_excel(excel_path: str):
-    if not os.path.exists(excel_path):
-        raise FileNotFoundError(f"فایل اکسل در مسیر '{excel_path}' یافت نشد.")
+LAST_GSHEET_SYNC_TIME = 0.0
 
-    wb = openpyxl.load_workbook(excel_path, data_only=True)
+
+def build_builtin_updated_catalog() -> list:
+    """ساخت لیست کاتالوگ از روی جدول بروزشده داخلی (شامل چانگان CS55، تالیسمان، اپیروس، کوپا، KMC T8 کوچک، سوناتا ۲۰۰۷ و...)"""
+    cat = []
+    for r_id, wva, name, f_no, f_yes, bq in BUILTIN_UPDATED_CATALOG_ROWS:
+        _, w_no, fpay_no = normalize_factory_and_wholesale_price(f_no, is_raw_factory_sheet=True)
+        _, w_yes, fpay_yes = normalize_factory_and_wholesale_price(f_yes, is_raw_factory_sheet=True)
+        cat.append(
+            {
+                "row_id": str(r_id),
+                "wva": str(wva),
+                "name": str(name),
+                "price_no_shim": w_no,
+                "price_with_shim": w_yes,
+                "factory_price_no_shim": f_no,
+                "factory_price_with_shim": f_yes,
+                "factory_payable_no_shim": fpay_no,
+                "factory_payable_with_shim": fpay_yes,
+                "box_qty": int(bq),
+            }
+        )
+    return cat
+
+
+TARGET_PRICE_SHEET_NAME = "لیست قیمت"
+FACTORY_GSHEET_CSV_URL = f"https://docs.google.com/spreadsheets/d/{FACTORY_GSHEET_ID}/export?format=csv&gid={FACTORY_GSHEET_GID}"
+FACTORY_GSHEET_GVIZ_CSV_URL = f"https://docs.google.com/spreadsheets/d/{FACTORY_GSHEET_ID}/gviz/tq?tqx=out:csv&sheet=%D9%84%DB%8C%D8%B3%D8%AA%20%D9%82%DB%8C%D9%85%D8%AA"
+
+
+def _select_price_list_worksheet(wb):
+    """
+    انتخاب منحصربه‌فرد شیت «لیست قیمت» از فایل اکسل یا گوگل‌شیت چندشیتی:
+    چون در گوگل‌شیت چندین تب/شیت وجود دارد و فقط شیت «لیست قیمت» ملاک است،
+    ابتدا دقیقاً شیت با نام «لیست قیمت» را پیدا می‌کند تا هرگز شیت‌های دیگر خوانده نشوند.
+    """
+    for sname in wb.sheetnames:
+        norm = sname.replace("ي", "ی").replace("ك", "ک").strip()
+        if norm == TARGET_PRICE_SHEET_NAME:
+            return wb[sname]
+    for sname in wb.sheetnames:
+        norm = sname.replace("ي", "ی").replace("ك", "ک").strip()
+        if TARGET_PRICE_SHEET_NAME in norm:
+            return wb[sname]
+    return wb.active
+
+
+def write_catalog_to_excel(catalog: list, excel_path: str):
+    """ذخیره کاتالوگ استاندارد در فایل اکسل محلی در شیت «لیست قیمت»"""
+    wb = openpyxl.Workbook()
     ws = wb.active
+    ws.title = TARGET_PRICE_SHEET_NAME
+    ws.cell(2, 2, "ردیف")
+    ws.cell(2, 3, "شماره فنی")
+    ws.cell(2, 4, "نام قطعه خودرو")
+    ws.cell(2, 5, "قیمت عمده بدون شیم (ریال)")
+    ws.cell(2, 6, "قیمت عمده شیم دار (ریال)")
+    ws.cell(2, 7, "تعداد در جعبه کیا")
+    for idx, item in enumerate(catalog, start=3):
+        ws.cell(idx, 2, item["row_id"])
+        ws.cell(idx, 3, item["wva"])
+        ws.cell(idx, 4, item["name"])
+        ws.cell(idx, 5, item["price_no_shim"] if item["price_no_shim"] is not None else "به‌زودی")
+        ws.cell(idx, 6, item["price_with_shim"] if item["price_with_shim"] is not None else "به‌زودی")
+        ws.cell(idx, 7, item.get("box_qty", 12))
+    wb.save(excel_path)
+
+
+def _parse_rows_matrix_to_catalog(rows_matrix: list) -> list:
+    """
+    استخراج هوشمند ردیف‌های لنت از ماتریس سطرها (اکسل یا CSV شیت «لیست قیمت»):
+    - چه ستون «ردیف» در ستون اول باشد (مثل شیت «لیست قیمت» گوگل‌شیت) و چه در ستون دوم
+    - چه قیمت‌ها به تومان باشند (مثلاً 668,000 در شیت «لیست قیمت» گوگل‌شیت) و چه به ریال (مثلاً 8,082,800)
+    - چه اعداد فارسی باشند (مثلاً ۳.۱ یا ۶۶۸,۰۰۰) و چه انگلیسی
+    """
+    def parse_price_cell(v):
+        if v is None:
+            return None
+        s = to_en_str(str(v)).replace(",", "").replace("،", "").replace(" ", "").strip()
+        if not s or s in ("-", "—", "None", "بزودی", "به‌زودی", "بهزودی", "ناموجود"):
+            return None
+        if "زودی" in s or "ناموجود" in s:
+            return None
+        try:
+            val = int(round(float(s)))
+            return val if val > 0 else None
+        except ValueError:
+            return None
+
     catalog = []
-
-    for r in range(3, ws.max_row + 1):
-        row_id = ws.cell(r, 2).value
-        wva = ws.cell(r, 3).value
-        name = ws.cell(r, 4).value
-        price_no_shim = ws.cell(r, 5).value
-        price_with_shim = ws.cell(r, 6).value
-
-        if not wva or not name:
+    for row_vals in rows_matrix:
+        non_empty = [(idx + 1, v) for idx, v in enumerate(row_vals[:12]) if v is not None and str(v).strip() != ""]
+        if len(non_empty) < 3:
             continue
 
-        def parse_price(v):
-            if v is None:
-                return None
-            s = to_en_str(str(v)).replace(",", "").strip()
-            if s in ("-", "", "None"):
-                return None
-            try:
-                return int(float(s))
-            except ValueError:
-                return None
+        wva_col = None
+        name_col = None
+        for c_idx, val in non_empty:
+            s_val = str(val).strip()
+            if "WVA" in s_val.upper() and wva_col is None:
+                wva_col = c_idx
+            elif ("لنت" in s_val or "دیسکی" in s_val) and "توجه" not in s_val and "نکته" not in s_val and "راهنما" not in s_val and "نام قطعه" not in s_val and name_col is None:
+                name_col = c_idx
 
-        raw_no = parse_price(price_no_shim)
-        raw_yes = parse_price(price_with_shim)
+        if not wva_col or not name_col:
+            continue
+
+        row_id_val = None
+        for c_idx, val in non_empty:
+            if c_idx < min(wva_col, name_col):
+                s_id = to_en_str(str(val).strip())
+                if re.match(r"^\d+(?:\.\d+)?$", s_id):
+                    row_id_val = s_id
+                    break
+        if not row_id_val:
+            row_id_val = str(len(catalog) + 1)
+
+        wva_str = to_en_str(str(row_vals[wva_col - 1]).strip())
+        name_str = str(row_vals[name_col - 1]).strip()
+
+        after_cols = list(row_vals[max(wva_col, name_col):min(10, len(row_vals))])
+        if len(after_cols) >= 3 and (after_cols[0] is None or str(after_cols[0]).strip() == ""):
+            after_cols = after_cols[1:]
+
+        raw_no = parse_price_cell(after_cols[0]) if len(after_cols) >= 1 else None
+        raw_yes = parse_price_cell(after_cols[1]) if len(after_cols) >= 2 else None
 
         f_no, w_no, fpay_no = normalize_factory_and_wholesale_price(raw_no)
         f_yes, w_yes, fpay_yes = normalize_factory_and_wholesale_price(raw_yes)
-
-        r_id_str = str(row_id).strip()
-        name_str = str(name).strip()
-        box_q = get_box_qty_for_item(r_id_str, name_str)
-        if ws.max_column >= 7:
-            raw_bq = ws.cell(r, 7).value
-            if raw_bq is not None:
-                try:
-                    parsed_bq = int(float(to_en_str(str(raw_bq)).strip()))
-                    if 1 <= parsed_bq <= 100:
-                        box_q = parsed_bq
-                except Exception:
-                    pass
+        box_q = get_box_qty_for_item(row_id_val, name_str)
 
         catalog.append(
             {
-                "row_id": r_id_str,
-                "wva": str(wva).strip(),
+                "row_id": row_id_val,
+                "wva": wva_str,
                 "name": name_str,
                 "price_no_shim": w_no,
                 "price_with_shim": w_yes,
@@ -949,28 +1237,132 @@ def load_catalog_from_excel(excel_path: str):
     return catalog
 
 
+def _parse_worksheet_to_catalog(ws) -> list:
+    rows_matrix = []
+    for r in range(1, ws.max_row + 1):
+        rows_matrix.append([ws.cell(r, c).value for c in range(1, min(12, ws.max_column + 1))])
+    return _parse_rows_matrix_to_catalog(rows_matrix)
+
+
+def _parse_csv_bytes_to_catalog(csv_bytes: bytes) -> list:
+    import csv
+    text = csv_bytes.decode("utf-8-sig", errors="replace")
+    reader = csv.reader(io.StringIO(text))
+    rows_matrix = [row for row in reader]
+    return _parse_rows_matrix_to_catalog(rows_matrix)
+
+
+def _ensure_updated_price_sheet_catalog(parsed_cat: list) -> list:
+    """
+    اطمینان از اینکه اگر فایل اکسل قدیمی روی سرور بود (که شیت‌های دیگر یا لیست قدیمی بدون چانگان CS55 و اپیروس را داشت)،
+    دقیقاً با شیت «لیست قیمت» (۶۶ ردیف، ردیف ۱ تا ۶۰) جایگزین شود.
+    """
+    builtin_cat = build_builtin_updated_catalog()
+    if not parsed_cat:
+        return builtin_cat
+
+    has_cs55 = any("CS55" in it["name"].upper() or "چانگان" in it["name"] for it in parsed_cat)
+    has_opirus = any("اپیروس" in it["name"] for it in parsed_cat)
+    has_extra_old_rows = any(it["row_id"] == "19.5" or ("عقب" in it["name"] and "برلیانس" in it["name"]) for it in parsed_cat)
+
+    if not has_cs55 or not has_opirus or has_extra_old_rows:
+        return builtin_cat
+
+    return parsed_cat
+
+
 def sync_catalog_from_factory_gsheet(target_excel_path: str = None) -> tuple:
     """
-    دریافت مستقیم لیست قیمت کارخانه از گوگل‌شیت رسمی و ذخیره‌سازی در فایل اکسل محلی
-    (با محاسبه خودکار +۲۱٪ برای فروش عمده و -۲۰٪ برای تسویه کارخانه).
+    دریافت مستقیم و انحصاری شیت «لیست قیمت» (gid=1085253456) از گوگل‌شیت رسمی کارخانه:
+    https://docs.google.com/spreadsheets/d/1qlfMgTG87xxgaeZ7TdWqviUFk46WKjdxrOkCHIPdl1M/edit?gid=1085253456#gid=1085253456
+    تبدیل خودکار تومان به ریال، اعمال +۲۱٪ فروش عمده و -۲۰٪ تخفیف کارخانه و ذخیره در فایل اکسل محلی.
     """
+    global LAST_GSHEET_SYNC_TIME
+    import time
     target_path = target_excel_path or EXCEL_FILE_PATH
+    parsed_cat = []
+    last_err = None
+
+    # ۱. دریافت مستقیم CSV شیت «لیست قیمت» بر اساس نام شیت و GID (تضمین ۱۰۰٪ خواندن فقط شیت «لیست قیمت»)
+    for csv_url in (FACTORY_GSHEET_CSV_URL, FACTORY_GSHEET_GVIZ_CSV_URL):
+        try:
+            resp_csv = requests.get(csv_url, timeout=15)
+            if resp_csv.status_code == 200 and resp_csv.content:
+                cand = _parse_csv_bytes_to_catalog(resp_csv.content)
+                if len(cand) >= 50:
+                    parsed_cat = cand
+                    break
+        except Exception as e_csv:
+            last_err = e_csv
+
+    # ۲. در صورت عدم دریافت CSV، دریافت فایل XLSX و انتخاب صریح شیت با نام «لیست قیمت»
+    if len(parsed_cat) < 50:
+        try:
+            resp = requests.get(FACTORY_GSHEET_XLSX_URL, timeout=15)
+            if resp.status_code == 200 and resp.content:
+                wb_gs = openpyxl.load_workbook(io.BytesIO(resp.content), data_only=True)
+                ws_gs = _select_price_list_worksheet(wb_gs)
+                cand = _parse_worksheet_to_catalog(ws_gs)
+                if len(cand) >= 50:
+                    parsed_cat = cand
+            else:
+                last_err = f"HTTP {resp.status_code}"
+        except Exception as e_xlsx:
+            last_err = e_xlsx
+
+    if len(parsed_cat) >= 50:
+        write_catalog_to_excel(parsed_cat, target_path)
+        LAST_GSHEET_SYNC_TIME = time.time()
+        return True, f"شیت «لیست قیمت» با موفقیت از گوگل‌شیت کارخانه بروزرسانی شد ({to_fa_num(len(parsed_cat))} ردیف لنت)."
+
+    logger.warning(f"Could not sync sheet 'لیست قیمت' from Google Sheet: {last_err}")
+    fallback_cat = build_builtin_updated_catalog()
     try:
-        resp = requests.get(FACTORY_GSHEET_XLSX_URL, timeout=20)
-        if resp.status_code != 200:
-            return False, f"خطای HTTP {resp.status_code} در دریافت گوگل‌شیت کارخانه"
-        content_bytes = resp.content
-        wb_test = openpyxl.load_workbook(io.BytesIO(content_bytes), data_only=True)
-        ws_test = wb_test.active
-        if ws_test.max_row < 5:
-            return False, "فایل دریافتی از گوگل‌شیت خالی یا ناقص است."
-        with open(target_path, "wb") as f_out:
-            f_out.write(content_bytes)
-        cat = load_catalog_from_excel(target_path)
-        return True, f"لیست قیمت کارخانه با موفقیت از گوگل‌شیت بروزرسانی شد ({to_fa_num(len(cat))} ردیف کالا؛ اعمال خودکار +۲۱٪ فروش عمده و ۲۰٪ تخفیف کارخانه)."
+        write_catalog_to_excel(fallback_cat, target_path)
+    except Exception:
+        pass
+    return False, f"امکان اتصال مستقیم به گوگل‌شیت نبود ({last_err})؛ از شیت «لیست قیمت» بروزشده داخلی ({to_fa_num(len(fallback_cat))} ردیف) استفاده شد."
+
+
+def load_catalog_from_excel(excel_path: str = None):
+    """
+    بارگذاری لیست قیمت لنت‌ها منحصراً بر اساس شیت «لیست قیمت»:
+    ۱. اگر بیش از ۱۰ دقیقه از آخرین همگام‌سازی با گوگل‌شیت گذشته باشد، ابتدا از شیت «لیست قیمت» گوگل‌شیت آپدیت می‌کند.
+    ۲. در فایل اکسل محلی، صراحتاً شیت «لیست قیمت» را انتخاب و بارگذاری می‌نماید.
+    """
+    global LAST_GSHEET_SYNC_TIME
+    import time
+    target_path = excel_path or EXCEL_FILE_PATH
+
+    if time.time() - LAST_GSHEET_SYNC_TIME > 600:
+        LAST_GSHEET_SYNC_TIME = time.time()
+        try:
+            sync_catalog_from_factory_gsheet(target_path)
+        except Exception:
+            pass
+
+    if not os.path.exists(target_path):
+        cat = build_builtin_updated_catalog()
+        try:
+            write_catalog_to_excel(cat, target_path)
+        except Exception:
+            pass
+        return cat
+
+    try:
+        wb = openpyxl.load_workbook(target_path, data_only=True)
+        ws = _select_price_list_worksheet(wb)
+        parsed_cat = _parse_worksheet_to_catalog(ws)
+        final_cat = _ensure_updated_price_sheet_catalog(parsed_cat)
+        if final_cat is not parsed_cat or TARGET_PRICE_SHEET_NAME not in wb.sheetnames:
+            try:
+                write_catalog_to_excel(final_cat, target_path)
+            except Exception:
+                pass
+        return final_cat
     except Exception as e:
-        logger.warning(f"Could not sync from Google Sheet: {e}")
-        return False, f"امکان اتصال مستقیم به گوگل‌شیت نبود ({e})؛ از آخرین فایل اکسل موجود استفاده می‌شود."
+        logger.warning(f"Fallback to builtin updated catalog due to excel error: {e}")
+        return build_builtin_updated_catalog()
 
 
 def format_catalog_for_prompt(catalog) -> str:
@@ -1027,7 +1419,7 @@ def build_system_prompt(catalog: list) -> str:
   "invoice_no": ".........................",
   "items": [
     {{
-      "row_id": "30",
+      "row_id": "28",
       "wva": "WVA 80176",
       "display_name": "لنت ترمز جلو دیسکی جک S3 با شیم",
       "order_unit": "set",
@@ -1667,8 +2059,21 @@ def validate_and_price_order(parsed: dict, catalog: list, source_text: str = "",
         with_shim = bool(it.get("with_shim", False))
 
         matched = by_row.get(row_id)
-        if not matched and wva in by_wva:
+        disp_norm = (it.get("display_name") or "").replace("با شیم", "").replace("بدون شیم", "").replace("ي", "ی").replace("ك", "ک").strip()
+        if disp_norm:
+            for c_cand in catalog:
+                c_norm = c_cand["name"].replace("ي", "ی").replace("ك", "ک").strip()
+                if disp_norm == c_norm:
+                    matched = c_cand
+                    break
+        if not matched and wva and "XXX" not in wva and wva in by_wva:
             matched = by_wva[wva][0]
+        if not matched and disp_norm:
+            for c_cand in catalog:
+                c_norm = c_cand["name"].replace("ي", "ی").replace("ك", "ک").strip()
+                if c_norm in disp_norm or disp_norm in c_norm:
+                    matched = c_cand
+                    break
 
         if not matched:
             warnings.append(f"کالای «{it.get('display_name', wva)}» در لیست اکسل یافت نشد.")
