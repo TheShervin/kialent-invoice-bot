@@ -2180,6 +2180,36 @@ def render_invoice_html(
                 </tr>
         """
 
+    settlement_credit_info = (order_data or {}).get("settlement_credit_info")
+    if settlement_credit_info:
+        cred_total = int(settlement_credit_info.get("total_credit_deduction", 0))
+        cred_oids = settlement_credit_info.get("credit_order_ids") or []
+        debt_payable = int(settlement_credit_info.get("total_debt_payable", total_payable))
+        net_settlement = debt_payable - cred_total
+        cred_oids_str = "، ".join(cred_oids)
+        discount_rows_html += f"""
+                <tr>
+                    <td class="sum-label">جمع بدهی سفارشات تسویه‌نشده (با ۲۰٪ تخفیف)</td>
+                    <td class="sum-amount">{to_fa_num(debt_payable, comma=True)}</td>
+                </tr>
+                <tr style="background-color: #e0f2f1; color: #004d40;">
+                    <td class="sum-label">کسر بستانکاری کارت‌خوان شرکت ({cred_oids_str})</td>
+                    <td class="sum-amount" dir="ltr">-{to_fa_num(cred_total, comma=True)}</td>
+                </tr>
+        """
+        if net_settlement > 0:
+            payable_label = "حاصل کل قابل پرداخت به کارخانه (پس از کسر بستانکاری‌ها)"
+            total_payable = net_settlement
+            total_words = num_to_persian_words(net_settlement) + " ریال"
+        elif net_settlement < 0:
+            payable_label = "حاصل کل بستانکاری شما از کارخانه (طلب شما از شرکت)"
+            total_payable = abs(net_settlement)
+            total_words = num_to_persian_words(abs(net_settlement)) + " ریال (بستانکار)"
+        else:
+            payable_label = "حاصل کل تسویه با کارخانه (تسویه کامل)"
+            total_payable = 0
+            total_words = "صفر ریال (تسویه کامل)"
+
     rows_html = ""
     for idx, item in enumerate(items, start=1):
         line_total = item["qty"] * item["unit_price"]
@@ -2698,7 +2728,8 @@ ACCOUNTING_ORDERS = {}               # oid -> dict(order_id, order_data, custome
 REGISTERED_CUSTOMERS = {}            # cid (str) -> dict(id, person_name, shop_name, full_title, created_at)
 CUSTOMER_COUNTER = 100
 PRE_SELECTED_ORDER_CUSTOMER = {}     # chat_id -> full_title (مشتری انتخاب‌شده قبل از ثبت سفارش)
-ADMIN_SELECTED_SETTLE_OIDS = set()   # مجموعه‌ای از oid سفارش‌های انتخاب‌شده برای تسویه با کارخانه
+ADMIN_SELECTED_SETTLE_OIDS = set()   # مجموعه‌ای از oid سفارش‌های تسویه‌نشده انتخاب‌شده برای تسویه با کارخانه
+ADMIN_SELECTED_CREDIT_OIDS = set()   # مجموعه‌ای از oid سفارش‌های بستانکار (کارت‌خوان شرکت) انتخاب‌شده برای کسر در تسویه
 SETTLEMENT_BATCH_COUNTER = 5000
 
 JALALI_MONTH_NAMES = {
@@ -2832,7 +2863,7 @@ def load_accounting_db(custom_path: str = None, merge: bool = False):
             for it in od.get("items", []):
                 get_item_factory_prices(it)
             # اگر سفارش قبلاً پرداخت شده یا تسویه شده ولی actual_paid_amount در نسخه قبلی نداشته، مبلغ فاکتور را برایش حفظ می‌کنیم
-            if rec.get("acc_status") in ("paid_unsettled", "settled_archived") and rec.get("actual_paid_amount") is None:
+            if rec.get("acc_status") in ("paid_unsettled", "credit_unsettled", "settled_archived") and rec.get("actual_paid_amount") is None:
                 fin = calculate_order_financials(od.get("items", []), order_data=od)
                 rec["actual_paid_amount"] = fin["total_payable"]
                 od["actual_paid_amount"] = fin["total_payable"]
@@ -2923,7 +2954,8 @@ def register_or_update_accounting_order(
             "customer_user_tag": customer_user_tag,
             "customer_full_name": customer_full_name,
             "status": "proforma_issued",
-            "acc_status": default_acc_status,  # "open" | "paid_unsettled" | "settled_archived"
+            "acc_status": default_acc_status,  # "open" | "paid_unsettled" | "credit_unsettled" | "settled_archived"
+            "payment_method": "direct",        # "direct" | "company_pos"
             "actual_paid_amount": order_data.get("actual_paid_amount"),
             "created_at": order_data.get("date") or get_today_jalali(),
             "paid_at": "",
@@ -3058,28 +3090,50 @@ def compute_customer_sales_and_profit_stats(month_key: str = "all") -> list:
 def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str) -> tuple:
     """
     ساخت فاکتور تجمیعی تسویه با کارخانه (با اعمال ۲۰٪ تخفیف روی لیست قیمت کارخانه)
-    برای سفارش‌های انتخاب‌شده توسط مدیر.
+    به همراه کسر خودکار سفارشات بستانکار (کارت‌کشیده‌شده روی کارت‌خوان شرکت) و محاسبه حاصل کل تسویه.
     """
+    debt_records = [r for r in selected_records if r.get("acc_status") != "credit_unsettled"]
+    credit_records = [r for r in selected_records if r.get("acc_status") == "credit_unsettled"]
+
     aggregated_map = {}
+    debt_order_ids = []
+    credit_order_ids = []
     order_ids = []
-    customer_names = []
+
     total_customer_revenue = 0
     total_factory_list = 0
     total_factory_payable = 0
 
+    total_debt_factory_list = 0
+    total_debt_factory_payable = 0
+    total_credit_swiped = 0
+    total_credit_factory_payable = 0
+    total_credit_deduction = 0
+
     for rec in selected_records:
         oid = str(rec.get("order_id", ""))
-        order_ids.append(f"#{to_fa_num(oid)}")
+        oid_fa = f"#{to_fa_num(oid)}"
+        order_ids.append(oid_fa)
         od = rec.get("order_data", {})
-        c_title = od.get("customer_title", "مشتری")
-        if c_title not in customer_names:
-            customer_names.append(c_title)
-
         fin = calculate_order_financials(od.get("items", []), order_data=od, ord_rec=rec)
         total_customer_revenue += fin["actual_paid_amount"]
         total_factory_list += fin["factory_list_total"]
         total_factory_payable += fin["factory_payable_total"]
 
+        if rec.get("acc_status") == "credit_unsettled":
+            credit_order_ids.append(oid_fa)
+            total_credit_swiped += fin["actual_paid_amount"]
+            total_credit_factory_payable += fin["factory_payable_total"]
+            total_credit_deduction += fin["net_profit"]
+        else:
+            debt_order_ids.append(oid_fa)
+            total_debt_factory_list += fin["factory_list_total"]
+            total_debt_factory_payable += fin["factory_payable_total"]
+
+    # اقلام جدول اصلی فاکتور تسویه: اگر سفارش بدهی وجود دارد از اقلام سفارش‌های بدهی، وگرنه از کل سفارش‌های انتخابی
+    table_source_records = debt_records if debt_records else selected_records
+    for rec in table_source_records:
+        od = rec.get("order_data", {})
         for it in od.get("items", []):
             f_list, f_pay = get_item_factory_prices(it)
             key = (str(it.get("row_id", "")), bool(it.get("with_shim", False)))
@@ -3102,6 +3156,18 @@ def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str)
                 aggregated_map[key]["qty"] += int(it.get("qty", 0))
 
     settlement_items = list(aggregated_map.values())
+    net_settlement_payable = total_debt_factory_payable - total_credit_deduction
+
+    settlement_credit_info = None
+    if credit_records:
+        settlement_credit_info = {
+            "total_debt_payable": total_debt_factory_payable,
+            "total_credit_deduction": total_credit_deduction,
+            "credit_order_ids": credit_order_ids,
+            "debt_order_ids": debt_order_ids,
+            "net_settlement_payable": net_settlement_payable,
+        }
+
     settlement_order_data = {
         "doc_type": "فاکتور",
         "order_mode": "wholesale",
@@ -3111,22 +3177,35 @@ def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str)
         "items": settlement_items,
         "discount_type": "percent",
         "discount_value": FACTORY_DISCOUNT_PCT,
+        "settlement_credit_info": settlement_credit_info,
     }
     pdf_bytes = generate_pdf_bytes(settlement_order_data)
     total_factory_discount = max(0, total_factory_list - total_factory_payable)
     net_profit = total_customer_revenue - total_factory_payable
-    carton_stats = calculate_order_cartons(settlement_items)
+
+    all_items_for_cartons = []
+    for rec in selected_records:
+        all_items_for_cartons.extend(rec.get("order_data", {}).get("items", []))
+    carton_stats = calculate_order_cartons(all_items_for_cartons)
 
     summary = {
         "batch_id": batch_id,
         "order_ids": order_ids,
+        "debt_order_ids": debt_order_ids,
+        "credit_order_ids": credit_order_ids,
         "orders_count": len(selected_records),
+        "debt_orders_count": len(debt_records),
+        "credit_orders_count": len(credit_records),
         "total_sets": carton_stats["total_sets"],
         "carton_summary": carton_stats["summary_full"],
         "total_customer_revenue": total_customer_revenue,
         "total_factory_list": total_factory_list,
         "total_factory_discount": total_factory_discount,
         "total_factory_payable": total_factory_payable,
+        "total_debt_factory_payable": total_debt_factory_payable,
+        "total_credit_swiped": total_credit_swiped,
+        "total_credit_deduction": total_credit_deduction,
+        "net_settlement_payable": net_settlement_payable,
         "net_profit": net_profit,
     }
     return pdf_bytes, summary
@@ -4419,9 +4498,10 @@ def build_pre_order_customer_picker_kb(order_mode: str, page: int = 0) -> Inline
 
 
 def build_accounting_dashboard_text_and_kb() -> tuple:
-    """داشبورد اصلی بخش حسابداری ویژه مدیر (فقط سفارش‌های پرداخت‌شده جزو درآمد و سود حساب می‌شوند)"""
+    """داشبورد اصلی بخش حسابداری ویژه مدیر (شامل سفارش‌های باز، تسویه‌نشده با کارخانه، بستانکار کارت‌خوان شرکت و بایگانی)"""
     open_list = get_orders_by_acc_status("open")
     unsettled_list = get_orders_by_acc_status("paid_unsettled")
+    credit_list = get_orders_by_acc_status("credit_unsettled")
     archived_list = get_orders_by_acc_status("settled_archived")
 
     unsettled_cust_paid = 0
@@ -4433,6 +4513,29 @@ def build_accounting_dashboard_text_and_kb() -> tuple:
         unsettled_factory_payable += fin["factory_payable_total"]
         unsettled_profit += fin["net_profit"]
 
+    credit_swiped_total = 0
+    credit_factory_share = 0
+    credit_from_factory = 0
+    for rec in credit_list:
+        fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
+        credit_swiped_total += fin["actual_paid_amount"]
+        credit_factory_share += fin["factory_payable_total"]
+        credit_from_factory += fin["net_profit"]
+
+    net_factory_balance = unsettled_factory_payable - credit_from_factory
+    if net_factory_balance > 0:
+        net_balance_line = (
+            "⚖️ **حاصل کل تراز حساب شما با کارخانه (بدهی منهای بستانکاری):**\n"
+            f"   🔴 قابل پرداخت به کارخانه: **`{to_fa_num(net_factory_balance, comma=True)} ریال`** (`{to_fa_num(net_factory_balance // 10, comma=True)} تومان`)\n"
+        )
+    elif net_factory_balance < 0:
+        net_balance_line = (
+            "⚖️ **حاصل کل تراز حساب شما با کارخانه (بدهی منهای بستانکاری):**\n"
+            f"   💚 **بستانکار از کارخانه (طلب شما):** **`{to_fa_num(abs(net_factory_balance), comma=True)} ریال`** (`{to_fa_num(abs(net_factory_balance) // 10, comma=True)} تومان`)\n"
+        )
+    else:
+        net_balance_line = "⚖️ **حاصل کل تراز حساب شما با کارخانه:** ✅ `۰ ریال (تسویه کامل)`\n"
+
     curr_ym = extract_jalali_year_month(get_today_jalali())
     month_paid_revenue = 0
     month_profit = 0
@@ -4441,8 +4544,7 @@ def build_accounting_dashboard_text_and_kb() -> tuple:
         od = rec.get("order_data", {})
         if not od.get("items"):
             continue
-        # فقط سفارش‌هایی که پرداخت شده‌اند (paid_unsettled یا settled_archived) جزو آمار فروش و سود ماه هستند!
-        if rec.get("acc_status") not in ("paid_unsettled", "settled_archived"):
+        if rec.get("acc_status") not in ("paid_unsettled", "credit_unsettled", "settled_archived"):
             continue
         ym = extract_jalali_year_month(od.get("date") or rec.get("created_at"))
         if ym == curr_ym:
@@ -4454,21 +4556,23 @@ def build_accounting_dashboard_text_and_kb() -> tuple:
     txt = (
         "💼 **پنل جامع حسابداری و مدیریت سفارشات (ویژه مدیر)**\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📐 **فرمول قیمت‌گذاری فعال:**\n"
+        "📐 **فرمول قیمت‌گذاری فعال:**\n"
         f"• تخفیف خرید شما از لیست کارخانه: **`{to_fa_num(int(FACTORY_DISCOUNT_PCT))}٪`** (پرداخت `۸۰٪` لیست کارخانه)\n"
         f"• افزایش قیمت فروش عمده شما روی لیست کارخانه: **`+{to_fa_num(int(ADMIN_MARKUP_PCT))}٪`**\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"📂 **سفارش‌های باز (پیش‌فاکتورهای پرداخت‌نشده):** `{to_fa_num(len(open_list))} پیش‌فاکتور`\n"
-        f"💳 **سفارشات پرداخت‌شده (تسویه‌نشده با کارخانه):** `{to_fa_num(len(unsettled_list))} سفارش`\n"
-        f"   🔹 دریافتی واقعی از مشتریان: `{to_fa_num(unsettled_cust_paid, comma=True)} ریال`\n"
-        f"   🔹 بدهی فعلی به کارخانه (با ۲۰٪ تخفیف): `{to_fa_num(unsettled_factory_payable, comma=True)} ریال`\n"
-        f"   🔹 سود خالص شما در تسویه‌نشده‌ها: `{to_fa_num(unsettled_profit, comma=True)} ریال`\n"
+        f"💳 **سفارشات تسویه‌نشده با کارخانه (واریز به شما):** `{to_fa_num(len(unsettled_list))} سفارش`\n"
+        f"   🔹 بدهی به کارخانه (۲۰٪-): `{to_fa_num(unsettled_factory_payable, comma=True)} ریال`\n"
+        f"💚 **سفارشات بستانکار از کارخانه (کارت‌خوان شرکت):** `{to_fa_num(len(credit_list))} سفارش`\n"
+        f"   🔹 جمع کارت‌کشیده‌شده: `{to_fa_num(credit_swiped_total, comma=True)} ریال`\n"
+        f"   🔹 **طلب (بستانکاری) شما از کارخانه (سود معاملات):** `{to_fa_num(credit_from_factory, comma=True)} ریال`\n"
+        f"{net_balance_line}"
         f"🗄 **بایگانی سفارشات تسویه‌شده:** `{to_fa_num(len(archived_list))} سفارش`\n"
         f"👥 **مشتریان ثبت‌شده در سیستم:** `{to_fa_num(len(REGISTERED_CUSTOMERS))} مشتری`\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"📊 **عملکرد قطعی ماه جاری ({format_jalali_month_title(curr_ym)} — فقط پرداخت‌شده‌ها):**\n"
         f"• تعداد سفارشات پرداخت‌شده این ماه: `{to_fa_num(month_paid_orders_count)} سفارش`\n"
-        f"• کل دریافتی از مشتریان این ماه: `{to_fa_num(month_paid_revenue, comma=True)} ریال`\n"
+        f"• کل فروش قطعی این ماه: `{to_fa_num(month_paid_revenue, comma=True)} ریال`\n"
         f"• **سود خالص قطعی این ماه:** `{to_fa_num(month_profit, comma=True)} ریال` (`{to_fa_num(month_profit // 10, comma=True)} تومان`)\n\n"
         "👇 لطفاً بخش مورد نظر خود را انتخاب کنید:"
     )
@@ -4485,6 +4589,12 @@ def build_accounting_dashboard_text_and_kb() -> tuple:
                 InlineKeyboardButton(
                     f"💳 سفارشات تسویه‌نشده با کارخانه ({to_fa_num(len(unsettled_list))})",
                     callback_data="acc_menu_unsettled:0",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    f"💚 سفارشات بستانکار از کارخانه / کارت‌خوان ({to_fa_num(len(credit_list))})",
+                    callback_data="acc_menu_credit:0",
                 )
             ],
             [
@@ -4644,8 +4754,14 @@ def build_single_open_order_text_and_kb(oid: str) -> tuple:
     kb_rows = [
         [
             InlineKeyboardButton(
-                "✅ پرداخت گردید (ثبت مبلغ پرداختی مشتری)",
+                "✅ پرداخت گردید (واریز به حساب من / کارت‌خوان شرکت)",
                 callback_data=f"acc_mark_paid:{oid}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "💳 کارت کشیده شد روی کارت‌خوان شرکت (بستانکاری شما)",
+                callback_data=f"acc_mark_pos:{oid}",
             )
         ],
         [
@@ -4703,12 +4819,16 @@ def format_payment_diff_badge(diff: int) -> str:
 
 def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
     """
-    لیست سفارشات تسویه‌نشده (مشتری پول را پرداخت کرده اما مدیر هنوز با کارخانه تسویه نکرده است)
-    با نمایش مبلغ فاکتور، مبلغ واقعی پرداختی مشتری (کم یا زیاد)، سهم کارخانه با ۲۰٪ تخفیف و سود خالص واقعی.
+    لیست سفارشات تسویه‌نشده (مشتری پول را به مدیر داده اما مدیر هنوز با کارخانه تسویه نکرده است)
+    همراه با نمایش و کسر خودکار سفارشات بستانکار انتخاب‌شده (کارت‌کشیده‌شده روی کارت‌خوان شرکت) در حاصل کل تسویه.
     """
     unsettled_list = get_orders_by_acc_status("paid_unsettled")
+    credit_list = get_orders_by_acc_status("credit_unsettled")
+
     valid_oids = {rec["order_id"] for rec in unsettled_list}
     ADMIN_SELECTED_SETTLE_OIDS.intersection_update(valid_oids)
+    valid_credit_oids = {rec["order_id"] for rec in credit_list}
+    ADMIN_SELECTED_CREDIT_OIDS.intersection_update(valid_credit_oids)
 
     page_size = 8
     total_pages = max(1, (len(unsettled_list) + page_size - 1) // page_size)
@@ -4716,14 +4836,33 @@ def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
     start_i = page * page_size
     end_i = min(len(unsettled_list), start_i + page_size)
 
+    all_credit_total = 0
+    sel_credit_total = 0
+    sel_credit_count = 0
+    for crec in credit_list:
+        cfin = calculate_order_financials(crec["order_data"]["items"], order_data=crec["order_data"], ord_rec=crec)
+        all_credit_total += cfin["net_profit"]
+        if crec["order_id"] in ADMIN_SELECTED_CREDIT_OIDS:
+            sel_credit_count += 1
+            sel_credit_total += cfin["net_profit"]
+
     if not unsettled_list:
+        extra_cred = ""
+        rows_empty = []
+        if credit_list:
+            extra_cred = (
+                f"\n\n💚 **سفارشات بستانکار فعال از کارت‌خوان شرکت:** `{to_fa_num(len(credit_list))} سفارش`\n"
+                f"• جمع بستانکاری شما از کارخانه: `{to_fa_num(all_credit_total, comma=True)} ریال` (`{to_fa_num(all_credit_total // 10, comma=True)} تومان`)"
+            )
+            rows_empty.append([InlineKeyboardButton(f"💚 مشاهده سفارشات بستانکار ({to_fa_num(len(credit_list))})", callback_data="acc_menu_credit:0")])
+        rows_empty.append([InlineKeyboardButton("🔙 بازگشت به داشبورد حسابداری", callback_data="acc_dashboard")])
         txt = (
-            "💳 **سفارشات تسویه‌نشده با کارخانه (پرداخت‌شده توسط مشتری):**\n\n"
+            "💳 **سفارشات تسویه‌نشده با کارخانه (پرداخت‌شده به حساب مدیر):**\n\n"
             "✅ در حال حاضر هیچ سفارش تسویه‌نشده‌ای با کارخانه وجود ندارد.\n"
             "_(وقتی در بخش سفارش‌های باز دکمه «✅ پرداخت گردید» را بزنید، سفارش به این لیست منتقل می‌شود)_"
+            + extra_cred
         )
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به داشبورد حسابداری", callback_data="acc_dashboard")]])
-        return txt, kb
+        return txt, InlineKeyboardMarkup(rows_empty)
 
     all_cust_paid = 0
     all_fact_list = 0
@@ -4773,17 +4912,30 @@ def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
     lines.append("━━━━━━━━━━━━━━━━━━━━")
     lines.append(f"📊 **جمع کل همه تسویه‌نشده‌ها ({to_fa_num(len(unsettled_list))} سفارش):**")
     lines.append(f"• مجموع دریافتی واقعی از مشتریان: `{to_fa_num(all_cust_paid, comma=True)} ریال`")
-    lines.append(f"• **مجموع قابل پرداخت به کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(all_fact_payable, comma=True)} ریال` (`{to_fa_num(all_fact_payable // 10, comma=True)} تومان`)")
-    lines.append(f"• **مجموع سود خالص شما:** `{to_fa_num(all_profit, comma=True)} ریال` (`{to_fa_num(all_profit // 10, comma=True)} تومان`)")
+    lines.append(f"• بدهی به کارخانه (با ۲۰٪ تخفیف): `{to_fa_num(all_fact_payable, comma=True)} ریال` (`{to_fa_num(all_fact_payable // 10, comma=True)} تومان`)")
+    if credit_list:
+        net_all = all_fact_payable - all_credit_total
+        lines.append(f"• 💚 کسر کل بستانکاری کارت‌خوان شرکت ({to_fa_num(len(credit_list))} سفارش): `-{to_fa_num(all_credit_total, comma=True)} ریال`")
+        if net_all >= 0:
+            lines.append(f"• ⚖️ **حاصل کل قابل پرداخت به کارخانه (پس از کسر بستانکاری‌ها):** **`{to_fa_num(net_all, comma=True)} ریال`** (`{to_fa_num(net_all // 10, comma=True)} تومان`)")
+        else:
+            lines.append(f"• ⚖️ **حاصل کل بستانکاری شما از کارخانه:** **`{to_fa_num(abs(net_all), comma=True)} ریال`** (`{to_fa_num(abs(net_all) // 10, comma=True)} تومان`)")
+    lines.append(f"• 💎 مجموع سود خالص تسویه‌نشده‌ها: `{to_fa_num(all_profit, comma=True)} ریال`")
 
-    if sel_count > 0:
+    if sel_count > 0 or sel_credit_count > 0:
+        net_sel = sel_fact_payable - sel_credit_total
         lines.append("━━━━━━━━━━━━━━━━━━━━")
-        lines.append(f"✅ **جمع سفارش‌های انتخاب‌شده فعلی ({to_fa_num(sel_count)} سفارش):**")
-        lines.append(f"• لیست کارخانه: `{to_fa_num(sel_fact_list, comma=True)} ریال`")
-        lines.append(f"• **مبلغ تسویه با کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(sel_fact_payable, comma=True)} ریال` (`{to_fa_num(sel_fact_payable // 10, comma=True)} تومان`)")
-        lines.append(f"• **سود خالص انتخاب‌شده‌ها:** `{to_fa_num(sel_profit, comma=True)} ریال`")
+        lines.append(f"✅ **جمع انتخاب‌شده فعلی ({to_fa_num(sel_count)} بدهی / {to_fa_num(sel_credit_count)} بستانکاری):**")
+        if sel_count > 0:
+            lines.append(f"• بدهی انتخاب‌شده به کارخانه (۲۰٪-): `{to_fa_num(sel_fact_payable, comma=True)} ریال`")
+        if sel_credit_count > 0:
+            lines.append(f"• 💚 کسر بستانکاری‌های انتخاب‌شده: `-{to_fa_num(sel_credit_total, comma=True)} ریال`")
+        if net_sel >= 0:
+            lines.append(f"• ⚖️ **حاصل کل تسویه انتخابی (پرداختی به کارخانه):** **`{to_fa_num(net_sel, comma=True)} ریال`** (`{to_fa_num(net_sel // 10, comma=True)} تومان`)")
+        else:
+            lines.append(f"• ⚖️ **حاصل کل تسویه انتخابی (طلب شما از کارخانه):** **`{to_fa_num(abs(net_sel), comma=True)} ریال`** (`{to_fa_num(abs(net_sel) // 10, comma=True)} تومان`)")
 
-    lines.append("\n👇 با زدن روی هر سفارش آن را انتخاب/لغو انتخاب کنید یا روی «👁 جزئیات/مبلغ پرداختی» بزنید:")
+    lines.append("\n👇 با زدن روی هر سفارش آن را انتخاب/لغو انتخاب کنید یا روی «👁 جزئیات/اصلاح پرداختی» بزنید:")
     txt = "\n".join(lines)
 
     rows = []
@@ -4811,15 +4963,172 @@ def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
 
     rows.append(
         [
-            InlineKeyboardButton("☑️ انتخاب همه", callback_data=f"acc_sel_all:{page}"),
-            InlineKeyboardButton("⬜️ لغو انتخاب همه", callback_data=f"acc_unsel_all:{page}"),
+            InlineKeyboardButton("☑️ انتخاب همه بدهی‌ها", callback_data=f"acc_sel_all:{page}"),
+            InlineKeyboardButton("⬜️ لغو انتخاب بدهی‌ها", callback_data=f"acc_unsel_all:{page}"),
         ]
     )
-    if sel_count > 0:
+    if credit_list:
         rows.append(
             [
                 InlineKeyboardButton(
-                    f"🧾 صدور فاکتور کارخانه (۲۰٪ تخفیف) و تسویه {to_fa_num(sel_count)} سفارش انتخابی",
+                    f"💚 انتخاب/مدیریت بستانکاری‌ها برای کسر ({to_fa_num(sel_credit_count)}/{to_fa_num(len(credit_list))} انتخاب‌شده)",
+                    callback_data="acc_menu_credit:0",
+                )
+            ]
+        )
+    if sel_count > 0 or sel_credit_count > 0:
+        settle_lbl = (
+            f"🧾 تسویه انتخابی ({to_fa_num(sel_count)} بدهی منهای {to_fa_num(sel_credit_count)} بستانکاری)"
+            if sel_credit_count > 0
+            else f"🧾 صدور فاکتور کارخانه (۲۰٪ تخفیف) و تسویه {to_fa_num(sel_count)} سفارش انتخابی"
+        )
+        rows.append([InlineKeyboardButton(settle_lbl, callback_data="acc_settle_selected")])
+    all_settle_lbl = (
+        f"🧾 تسویه یکجای کل حساب ({to_fa_num(len(unsettled_list))} بدهی منهای {to_fa_num(len(credit_list))} بستانکاری)"
+        if credit_list
+        else f"🧾 تسویه یکجای همه ({to_fa_num(len(unsettled_list))} سفارش) و صدور فاکتور کارخانه"
+    )
+    rows.append([InlineKeyboardButton(all_settle_lbl, callback_data="acc_settle_all")])
+    rows.append([InlineKeyboardButton("🔙 بازگشت به داشبورد حسابداری", callback_data="acc_dashboard")])
+    return txt, InlineKeyboardMarkup(rows)
+
+
+def build_credit_orders_text_and_kb(page: int = 0) -> tuple:
+    """
+    لیست سفارشات بستانکار از کارخانه (سفارش‌هایی که روی کارت‌خوان شرکت کارت کشیده شده‌اند
+    و سود معامله در حساب فی‌مابین به عنوان بستانکاری مدیر ثبت شده است).
+    """
+    credit_list = get_orders_by_acc_status("credit_unsettled")
+    unsettled_list = get_orders_by_acc_status("paid_unsettled")
+
+    valid_credit_oids = {rec["order_id"] for rec in credit_list}
+    ADMIN_SELECTED_CREDIT_OIDS.intersection_update(valid_credit_oids)
+    valid_debt_oids = {rec["order_id"] for rec in unsettled_list}
+    ADMIN_SELECTED_SETTLE_OIDS.intersection_update(valid_debt_oids)
+
+    page_size = 8
+    total_pages = max(1, (len(credit_list) + page_size - 1) // page_size)
+    page = max(0, min(page, total_pages - 1))
+    start_i = page * page_size
+    end_i = min(len(credit_list), start_i + page_size)
+
+    if not credit_list:
+        txt = (
+            "💚 **سفارشات بستانکار از کارخانه (کارت‌خوان شرکت):**\n\n"
+            "در حال حاضر هیچ سفارش بستانکاری ثبت نشده است.\n"
+            "_(هر زمان در بخش سفارش‌های باز گزینه «💳 کارت کشیده شد روی کارت‌خوان شرکت» را بزنید، سود معامله به عنوان بستانکاری شما در این بخش ثبت می‌شود تا هنگام تسویه از بدهی شما کسر گردد)_"
+        )
+        kb = InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(f"💳 مشاهده سفارشات تسویه‌نشده با کارخانه ({to_fa_num(len(unsettled_list))})", callback_data="acc_menu_unsettled:0")],
+                [InlineKeyboardButton("🔙 بازگشت به داشبورد حسابداری", callback_data="acc_dashboard")],
+            ]
+        )
+        return txt, kb
+
+    all_swiped = 0
+    all_fact_share = 0
+    all_credit = 0
+    sel_credit = 0
+    sel_credit_count = 0
+
+    for rec in credit_list:
+        od = rec["order_data"]
+        fin = calculate_order_financials(od["items"], order_data=od, ord_rec=rec)
+        all_swiped += fin["actual_paid_amount"]
+        all_fact_share += fin["factory_payable_total"]
+        all_credit += fin["net_profit"]
+        if rec["order_id"] in ADMIN_SELECTED_CREDIT_OIDS:
+            sel_credit_count += 1
+            sel_credit += fin["net_profit"]
+
+    all_debt_payable = 0
+    sel_debt_payable = 0
+    sel_debt_count = 0
+    for drec in unsettled_list:
+        dfin = calculate_order_financials(drec["order_data"]["items"], order_data=drec["order_data"], ord_rec=drec)
+        all_debt_payable += dfin["factory_payable_total"]
+        if drec["order_id"] in ADMIN_SELECTED_SETTLE_OIDS:
+            sel_debt_count += 1
+            sel_debt_payable += dfin["factory_payable_total"]
+
+    lines = [
+        f"💚 **سفارشات بستانکار از کارخانه / کارت‌خوان شرکت ({to_fa_num(len(credit_list))} سفارش) — صفحه {to_fa_num(page + 1)} از {to_fa_num(total_pages)}:**\n"
+    ]
+    for rec in credit_list[start_i:end_i]:
+        oid = rec["order_id"]
+        od = rec["order_data"]
+        fin = calculate_order_financials(od["items"], order_data=od, ord_rec=rec)
+        chk = "☑️" if oid in ADMIN_SELECTED_CREDIT_OIDS else "⬜️"
+        cust = od.get("customer_title", "مشتری")
+        paid_dt = to_fa_num(rec.get("paid_at") or od.get("date", ""))
+        diff_note = f" ({format_payment_diff_badge(fin['payment_diff'])})" if fin["payment_diff"] != 0 else ""
+        lines.append(
+            f"{chk} **سفارش `#{to_fa_num(oid)}`** | {cust} ({paid_dt})\n"
+            f"   💳 کارت‌کشیده‌شده روی کارت‌خوان شرکت: `{to_fa_num(fin['actual_paid_amount'], comma=True)} ریال`{diff_note}\n"
+            f"   🏭 سهم کارخانه (۲۰٪-): `{to_fa_num(fin['factory_payable_total'], comma=True)} ریال`\n"
+            f"   💚 **بستانکاری شما از کارخانه (سود):** **`{to_fa_num(fin['net_profit'], comma=True)} ریال`**"
+        )
+
+    net_all = all_debt_payable - all_credit
+    lines.append("━━━━━━━━━━━━━━━━━━━━")
+    lines.append(f"📊 **جمع کل بستانکاری‌ها ({to_fa_num(len(credit_list))} سفارش):**")
+    lines.append(f"• جمع کارت‌کشیده‌شده روی کارت‌خوان شرکت: `{to_fa_num(all_swiped, comma=True)} ریال`")
+    lines.append(f"• 💚 **جمع کل بستانکاری (طلب) شما از کارخانه:** **`{to_fa_num(all_credit, comma=True)} ریال`** (`{to_fa_num(all_credit // 10, comma=True)} تومان`)")
+    if unsettled_list:
+        lines.append(f"• 💳 جمع بدهی تسویه‌نشده با کارخانه ({to_fa_num(len(unsettled_list))} سفارش): `{to_fa_num(all_debt_payable, comma=True)} ریال`")
+        if net_all >= 0:
+            lines.append(f"• ⚖️ **حاصل کل تراز حساب (بدهی منهای بستانکاری):** قابل پرداخت به کارخانه **`{to_fa_num(net_all, comma=True)} ریال`**")
+        else:
+            lines.append(f"• ⚖️ **حاصل کل تراز حساب (بدهی منهای بستانکاری):** طلب شما از کارخانه **`{to_fa_num(abs(net_all), comma=True)} ریال`**")
+
+    if sel_credit_count > 0 or sel_debt_count > 0:
+        net_sel = sel_debt_payable - sel_credit
+        lines.append("━━━━━━━━━━━━━━━━━━━━")
+        lines.append(f"✅ **انتخاب فعلی برای تسویه ({to_fa_num(sel_debt_count)} بدهی / {to_fa_num(sel_credit_count)} بستانکاری):**")
+        lines.append(f"• بستانکاری انتخاب‌شده: `-{to_fa_num(sel_credit, comma=True)} ریال` | بدهی انتخاب‌شده: `{to_fa_num(sel_debt_payable, comma=True)} ریال`")
+        if net_sel >= 0:
+            lines.append(f"• ⚖️ **حاصل کل تسویه انتخابی (پرداختی به کارخانه):** **`{to_fa_num(net_sel, comma=True)} ریال`**")
+        else:
+            lines.append(f"• ⚖️ **حاصل کل تسویه انتخابی (طلب شما از کارخانه):** **`{to_fa_num(abs(net_sel), comma=True)} ریال`**")
+
+    lines.append("\n👇 سفارشات بستانکار تیک‌خورده (☑️) هنگام تسویه به‌طور خودکار از بدهی شما به کارخانه کسر می‌شوند:")
+    txt = "\n".join(lines)
+
+    rows = []
+    for rec in credit_list[start_i:end_i]:
+        oid = rec["order_id"]
+        od = rec["order_data"]
+        fin = calculate_order_financials(od["items"], order_data=od, ord_rec=rec)
+        chk = "☑️" if oid in ADMIN_SELECTED_CREDIT_OIDS else "⬜️"
+        btn_lbl = f"{chk} #{to_fa_num(oid)} {od.get('customer_title', 'مشتری')} | بستانکار: {to_fa_num(fin['net_profit'], comma=True)}"
+        rows.append(
+            [
+                InlineKeyboardButton(btn_lbl, callback_data=f"acc_toggle_credit:{oid}:{page}"),
+                InlineKeyboardButton("👁 جزئیات / اصلاح مبلغ", callback_data=f"acc_view_credit:{oid}"),
+            ]
+        )
+
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"acc_menu_credit:{page - 1}"))
+        nav.append(InlineKeyboardButton(f"صفحه {to_fa_num(page + 1)}/{to_fa_num(total_pages)}", callback_data="noop_page"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"acc_menu_credit:{page + 1}"))
+        rows.append(nav)
+
+    rows.append(
+        [
+            InlineKeyboardButton("☑️ انتخاب همه بستانکاری‌ها", callback_data=f"acc_sel_all_credit:{page}"),
+            InlineKeyboardButton("⬜️ لغو انتخاب همه", callback_data=f"acc_unsel_all_credit:{page}"),
+        ]
+    )
+    if sel_credit_count > 0 or sel_debt_count > 0:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"🧾 تسویه انتخابی ({to_fa_num(sel_debt_count)} بدهی منهای {to_fa_num(sel_credit_count)} بستانکاری)",
                     callback_data="acc_settle_selected",
                 )
             ]
@@ -4827,17 +5136,18 @@ def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
     rows.append(
         [
             InlineKeyboardButton(
-                f"🧾 تسویه یکجای همه ({to_fa_num(len(unsettled_list))} سفارش) و صدور فاکتور کارخانه",
+                f"🧾 تسویه یکجای کل حساب ({to_fa_num(len(unsettled_list))} بدهی منهای {to_fa_num(len(credit_list))} بستانکاری)",
                 callback_data="acc_settle_all",
             )
         ]
     )
+    rows.append([InlineKeyboardButton(f"💳 رفتن به سفارشات تسویه‌نشده با کارخانه ({to_fa_num(len(unsettled_list))})", callback_data="acc_menu_unsettled:0")])
     rows.append([InlineKeyboardButton("🔙 بازگشت به داشبورد حسابداری", callback_data="acc_dashboard")])
     return txt, InlineKeyboardMarkup(rows)
 
 
 def build_archived_orders_text_and_kb(page: int = 0) -> tuple:
-    """نمایش بایگانی سفارشات تسویه‌شده با کارخانه"""
+    """نمایش بایگانی سفارشات تسویه‌شده با کارخانه با قابلیت انتقال هر سفارش به تسویه‌نشده یا بستانکار"""
     archived_list = get_orders_by_acc_status("settled_archived")
     page_size = 8
     total_pages = max(1, (len(archived_list) + page_size - 1) // page_size)
@@ -4873,9 +5183,10 @@ def build_archived_orders_text_and_kb(page: int = 0) -> tuple:
         s_dt = to_fa_num(rec.get("settled_at") or od.get("date", ""))
         b_id = rec.get("settlement_batch_id", "")
         batch_str = f" | کد تسویه: `#{to_fa_num(b_id)}`" if b_id else ""
+        pm_badge = "💚 کارت‌خوان شرکت" if rec.get("payment_method") == "company_pos" else "💵 واریز به مدیر"
         diff_s = f" ({format_payment_diff_badge(fin['payment_diff'])})" if fin["payment_diff"] != 0 else ""
         lines.append(
-            f"✅ **کد `#{to_fa_num(oid)}`** | {cust} (تسویه: {s_dt}{batch_str})\n"
+            f"✅ **کد `#{to_fa_num(oid)}`** | {cust} ({pm_badge} | تسویه: {s_dt}{batch_str})\n"
             f"   📦 `{to_fa_num(fin['total_qty'])} دست` | 💵 پرداختی مشتری: `{to_fa_num(fin['actual_paid_amount'], comma=True)}`{diff_s} | 🏭 کارخانه: `{to_fa_num(fin['factory_payable_total'], comma=True)}` | 💎 سود: `{to_fa_num(fin['net_profit'], comma=True)} ریال`"
         )
 
@@ -4883,6 +5194,7 @@ def build_archived_orders_text_and_kb(page: int = 0) -> tuple:
     lines.append(f"💰 **جمع کل دریافتی واقعی در بایگانی:** `{to_fa_num(total_cust, comma=True)} ریال`")
     lines.append(f"🏭 **جمع تسویه‌شده با کارخانه (۲۰٪-):** `{to_fa_num(total_fact, comma=True)} ریال`")
     lines.append(f"💎 **جمع سود خالص قطعی در بایگانی:** `{to_fa_num(total_prof, comma=True)} ریال` (`{to_fa_num(total_prof // 10, comma=True)} تومان`)")
+    lines.append("\n👇 می‌توانید هر سفارش را به «تسویه‌نشده با کارخانه» یا «سفارشات بستانکار» انتقال دهید:")
     txt = "\n".join(lines)
 
     rows = []
@@ -4899,9 +5211,17 @@ def build_archived_orders_text_and_kb(page: int = 0) -> tuple:
                     "💵 اصلاح مبلغ پرداختی",
                     callback_data=f"acc_edit_paid_amt:{oid}",
                 ),
+            ]
+        )
+        rows.append(
+            [
                 InlineKeyboardButton(
-                    "↩️ به تسویه‌نشده",
-                    callback_data=f"acc_unarchive:{oid}",
+                    f"↩️ #{to_fa_num(oid)} به تسویه‌نشده با کارخانه",
+                    callback_data=f"acc_arch_to_unsettled:{oid}:{page}",
+                ),
+                InlineKeyboardButton(
+                    f"💚 #{to_fa_num(oid)} به سفارشات بستانکار",
+                    callback_data=f"acc_arch_to_credit:{oid}:{page}",
                 ),
             ]
         )
@@ -5100,6 +5420,7 @@ def build_monthly_stats_text_and_kb(month_key: str = "current") -> tuple:
 
     n_open = 0
     n_unsettled = 0
+    n_credit = 0
     n_archived = 0
 
     confirmed_sets = 0
@@ -5111,6 +5432,7 @@ def build_monthly_stats_text_and_kb(month_key: str = "current") -> tuple:
     confirmed_fact_payable = 0
     confirmed_settled_fact = 0
     confirmed_unsettled_fact = 0
+    confirmed_credit_amount = 0
     confirmed_net_profit = 0
 
     for rec in filtered_records:
@@ -5125,6 +5447,9 @@ def build_monthly_stats_text_and_kb(month_key: str = "current") -> tuple:
         if st == "paid_unsettled":
             n_unsettled += 1
             confirmed_unsettled_fact += fin["factory_payable_total"]
+        elif st == "credit_unsettled":
+            n_credit += 1
+            confirmed_credit_amount += fin["net_profit"]
         else:
             n_archived += 1
             confirmed_settled_fact += fin["factory_payable_total"]
@@ -5138,7 +5463,7 @@ def build_monthly_stats_text_and_kb(month_key: str = "current") -> tuple:
         confirmed_fact_payable += fin["factory_payable_total"]
         confirmed_net_profit += fin["net_profit"]
 
-    n_confirmed = n_unsettled + n_archived
+    n_confirmed = n_unsettled + n_credit + n_archived
     carton_stats = calculate_order_cartons(confirmed_items_all) if confirmed_items_all else {"summary_short": "۰ کارتن"}
     margin_pct = round((confirmed_net_profit / confirmed_cust_revenue) * 100.0, 1) if confirmed_cust_revenue > 0 else 0.0
     total_payment_diff = confirmed_cust_revenue - confirmed_invoiced_sum
@@ -5175,7 +5500,8 @@ def build_monthly_stats_text_and_kb(month_key: str = "current") -> tuple:
         "_(فقط سفارش‌های پرداخت‌شده؛ پیش‌فاکتورهای پرداخت‌نشده لحاظ نشده‌اند)_\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"✅ **تعداد سفارشات پرداخت‌شده این دوره:** `{to_fa_num(n_confirmed)} سفارش`\n"
-        f"   ├ 💳 در انتظار تسویه با کارخانه: `{to_fa_num(n_unsettled)} سفارش`\n"
+        f"   ├ 💳 تسویه‌نشده با کارخانه (بدهی): `{to_fa_num(n_unsettled)} سفارش`\n"
+        f"   ├ 💚 بستانکار از کارخانه (کارت‌خوان شرکت): `{to_fa_num(n_credit)} سفارش` (`{to_fa_num(confirmed_credit_amount, comma=True)} ریال`)\n"
         f"   └ 🗄 تسویه‌شده با کارخانه (بایگانی): `{to_fa_num(n_archived)} سفارش`\n"
         f"📦 **حجم فروش قطعی:** `{to_fa_num(confirmed_sets)} دست لنت` (`{carton_stats['summary_short']}`)\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -5302,8 +5628,8 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
 
-        # ثبت مبلغ واقعی پرداخت‌شده توسط مشتری (کمتر، بیشتر یا برابر مبلغ فاکتور)
-        if st_mode == "awaiting_paid_amount":
+        # ثبت مبلغ واقعی پرداخت‌شده توسط مشتری (واریز به مدیر یا کارت‌خوان شرکت)
+        if st_mode in ("awaiting_paid_amount", "awaiting_pos_amount"):
             rec = ACCOUNTING_ORDERS.get(str(oid))
             if not rec:
                 ADMIN_STATE.pop(chat_id, None)
@@ -5312,19 +5638,53 @@ async def handle_text_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 paid_val = parse_money_input_rials(user_text)
             except ValueError as ve:
-                await update.message.reply_text(f"⚠️ {ve}\nلطفاً مبلغ پرداختی مشتری را به ریال (یا با ذکر کلمه تومان) وارد کنید:")
+                await update.message.reply_text(f"⚠️ {ve}\nلطفاً مبلغ را به ریال (یا با ذکر کلمه تومان) وارد کنید:")
                 return
 
             ADMIN_STATE.pop(chat_id, None)
-            was_open = rec.get("acc_status", "open") == "open"
-            if was_open:
-                rec["acc_status"] = "paid_unsettled"
-                rec["paid_at"] = get_today_jalali()
+            is_pos_mode = (st_mode == "awaiting_pos_amount") or (rec.get("acc_status") == "credit_unsettled")
+            if st_mode == "awaiting_pos_amount":
+                rec["acc_status"] = "credit_unsettled"
+                rec["payment_method"] = "company_pos"
+                rec["paid_at"] = rec.get("paid_at") or get_today_jalali()
                 rec["order_data"]["doc_type"] = "فاکتور"
-                ADMIN_SELECTED_SETTLE_OIDS.add(str(oid))
+                ADMIN_SELECTED_CREDIT_OIDS.add(str(oid))
+                ADMIN_SELECTED_SETTLE_OIDS.discard(str(oid))
+            else:
+                was_open = rec.get("acc_status", "open") == "open"
+                if was_open:
+                    rec["acc_status"] = "paid_unsettled"
+                    rec["payment_method"] = "direct"
+                    rec["paid_at"] = get_today_jalali()
+                    rec["order_data"]["doc_type"] = "فاکتور"
+                    ADMIN_SELECTED_SETTLE_OIDS.add(str(oid))
+                    ADMIN_SELECTED_CREDIT_OIDS.discard(str(oid))
             rec["actual_paid_amount"] = paid_val
             rec["order_data"]["actual_paid_amount"] = paid_val
             save_accounting_db()
+
+            if is_pos_mode:
+                fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
+                diff_badge = format_payment_diff_badge(fin["payment_diff"])
+                await update.message.reply_text(
+                    f"💚 **کارت‌کشی روی کارت‌خوان شرکت برای سفارش `#{to_fa_num(oid)}` ({rec['order_data'].get('customer_title', '')}) ثبت شد!**\n\n"
+                    f"🧾 مبلغ فاکتور: `{to_fa_num(fin['total_payable'], comma=True)} ریال`\n"
+                    f"💳 **مبلغ کارت‌کشیده‌شده روی کارت‌خوان شرکت:** `{to_fa_num(fin['actual_paid_amount'], comma=True)} ریال` (`{to_fa_num(fin['actual_paid_amount'] // 10, comma=True)} تومان`)\n"
+                    f"⚖️ **وضعیت نسبت به فاکتور:** `{diff_badge}`\n"
+                    f"🏭 **سهم کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(fin['factory_payable_total'], comma=True)} ریال`\n"
+                    f"💚 **بستانکاری شما از کارخانه (سود معامله):** **`{to_fa_num(fin['net_profit'], comma=True)} ریال`** (`{to_fa_num(fin['net_profit'] // 10, comma=True)} تومان`)\n\n"
+                    "📌 _این سفارش به بخش «💚 سفارشات بستانکار از کارخانه» منتقل شد و در تسویه بعدی از بدهی شما کسر خواهد شد._",
+                    parse_mode="Markdown",
+                    reply_markup=InlineKeyboardMarkup(
+                        [
+                            [InlineKeyboardButton("💚 مشاهده سفارشات بستانکار از کارخانه", callback_data="acc_menu_credit:0")],
+                            [InlineKeyboardButton("💳 مشاهده سفارشات تسویه‌نشده با کارخانه", callback_data="acc_menu_unsettled:0")],
+                            [InlineKeyboardButton("📂 بازگشت به سفارش‌های باز", callback_data="acc_menu_open:0")],
+                            [InlineKeyboardButton("💼 داشبورد حسابداری", callback_data="acc_dashboard")],
+                        ]
+                    ),
+                )
+                return
 
             fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
             diff_badge = format_payment_diff_badge(fin["payment_diff"])
@@ -6327,29 +6687,49 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.answer("⚠️ سفارش یافت نشد.", show_alert=True)
                 return
             await query.answer()
-            ADMIN_STATE[chat_id] = {"mode": "awaiting_paid_amount", "order_id": str(oid)}
+            is_edit_credit = data.startswith("acc_edit_paid_amt:") and rec.get("acc_status") == "credit_unsettled"
+            ADMIN_STATE[chat_id] = {
+                "mode": "awaiting_pos_amount" if is_edit_credit else "awaiting_paid_amount",
+                "order_id": str(oid),
+            }
             fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
             cust = rec["order_data"].get("customer_title", "مشتری")
+            back_cb = (
+                f"acc_view_open:{oid}"
+                if rec.get("acc_status") == "open"
+                else ("acc_menu_credit:0" if rec.get("acc_status") == "credit_unsettled" else "acc_menu_unsettled:0")
+            )
             prompt_paid = (
-                f"💵 **ثبت مبلغ پرداختی مشتری برای سفارش `#{to_fa_num(oid)}` ({cust}):**\n\n"
+                f"💵 **ثبت پرداخت برای سفارش `#{to_fa_num(oid)}` ({cust}):**\n\n"
                 f"🧾 **مبلغ دقیق فاکتور:** `{to_fa_num(fin['total_payable'], comma=True)} ریال` (`{to_fa_num(fin['total_payable'] // 10, comma=True)} تومان`)\n"
-                f"💳 **سهم کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(fin['factory_payable_total'], comma=True)} ریال`\n\n"
-                "👇 **اگر مشتری دقیقاً مبلغ فاکتور را واریز کرده است، روی دکمه سبز زیر بزنید؛**\n"
-                "✍️ **و اگر کمتر یا بیشتر واریز کرده است، مبلغ واقعی پرداختی مشتری را همین‌جا در چت تایپ و ارسال کنید** (به ریال، یا با نوشتن کلمه `تومان`):"
+                f"🏭 **سهم کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(fin['factory_payable_total'], comma=True)} ریال`\n"
+                f"💎 **سود معامله (در صورت پرداخت کامل):** `{to_fa_num(fin['total_payable'] - fin['factory_payable_total'], comma=True)} ریال`\n\n"
+                "👇 **روش پرداخت را انتخاب کنید:**\n"
+                "1️⃣ **واریز به حساب من:** دکمه سبز اول را بزنید یا مبلغ واریزی مشتری را همین‌جا تایپ کنید.\n"
+                "2️⃣ **💳 کارت کشیده شد روی کارت‌خوان شرکت:** دکمه کارت‌خوان را بزنید تا سود معامله به عنوان **بستانکاری شما از کارخانه** ثبت شود:"
             )
             kb_paid = InlineKeyboardMarkup(
                 [
                     [
                         InlineKeyboardButton(
-                            f"✅ پرداخت دقیق مبلغ فاکتور ({to_fa_num(fin['total_payable'], comma=True)} ریال)",
+                            f"✅ واریز به حساب من — دقیقاً مبلغ فاکتور ({to_fa_num(fin['total_payable'], comma=True)} ریال)",
                             callback_data=f"acc_paid_exact:{oid}",
                         )
                     ],
                     [
                         InlineKeyboardButton(
-                            "🔙 انصراف",
-                            callback_data=f"acc_view_open:{oid}" if rec.get("acc_status") == "open" else "acc_menu_unsettled:0",
+                            f"💳 کارت کشیده شد (کارت‌خوان شرکت — مبلغ دقیق فاکتور)",
+                            callback_data=f"acc_pos_exact:{oid}",
                         )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "💳 کارت کشیده شد با مبلغ دلخواه (تایپ مبلغ کارت‌خوان)",
+                            callback_data=f"acc_mark_pos:{oid}",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton("🔙 انصراف", callback_data=back_cb)
                     ],
                 ]
             )
@@ -6357,6 +6737,81 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.message.reply_text(prompt_paid, parse_mode="Markdown", reply_markup=kb_paid)
             else:
                 await query.edit_message_text(prompt_paid, parse_mode="Markdown", reply_markup=kb_paid)
+            return
+
+        if data.startswith("acc_mark_pos:"):
+            oid = data.split(":")[1]
+            rec = ACCOUNTING_ORDERS.get(str(oid))
+            if not rec:
+                await query.answer("⚠️ سفارش یافت نشد.", show_alert=True)
+                return
+            await query.answer()
+            ADMIN_STATE[chat_id] = {"mode": "awaiting_pos_amount", "order_id": str(oid)}
+            fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
+            cust = rec["order_data"].get("customer_title", "مشتری")
+            back_cb = f"acc_view_open:{oid}" if rec.get("acc_status") == "open" else "acc_menu_credit:0"
+            prompt_pos = (
+                f"💳 **ثبت کارت‌کشی روی کارت‌خوان شرکت (بستانکاری شما) — سفارش `#{to_fa_num(oid)}` ({cust}):**\n\n"
+                f"🧾 **مبلغ فاکتور:** `{to_fa_num(fin['total_payable'], comma=True)} ریال` (`{to_fa_num(fin['total_payable'] // 10, comma=True)} تومان`)\n"
+                f"🏭 **سهم کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(fin['factory_payable_total'], comma=True)} ریال`\n"
+                f"💚 **بستانکاری شما در صورت کارت‌کشیدن مبلغ دقیق فاکتور:** `{to_fa_num(fin['total_payable'] - fin['factory_payable_total'], comma=True)} ریال`\n\n"
+                "👇 **اگر دقیقاً مبلغ فاکتور را روی کارت‌خوان شرکت کشیده‌اید، دکمه زیر را بزنید؛**\n"
+                "✍️ **در غیر این صورت، مبلغی که روی کارت‌خوان شرکت کشیده‌اید را همین‌جا تایپ و ارسال کنید** (به ریال یا با ذکر کلمه `تومان`):"
+            )
+            kb_pos = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            f"💳 کارت کشیده شد دقیقاً به مبلغ فاکتور ({to_fa_num(fin['total_payable'], comma=True)} ریال)",
+                            callback_data=f"acc_pos_exact:{oid}",
+                        )
+                    ],
+                    [InlineKeyboardButton("🔙 انصراف", callback_data=back_cb)],
+                ]
+            )
+            if query.message.document or query.message.photo:
+                await query.message.reply_text(prompt_pos, parse_mode="Markdown", reply_markup=kb_pos)
+            else:
+                await query.edit_message_text(prompt_pos, parse_mode="Markdown", reply_markup=kb_pos)
+            return
+
+        if data.startswith("acc_pos_exact:"):
+            oid = data.split(":")[1]
+            rec = ACCOUNTING_ORDERS.get(str(oid))
+            if not rec:
+                await query.answer("⚠️ سفارش یافت نشد.", show_alert=True)
+                return
+            ADMIN_STATE.pop(chat_id, None)
+            fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
+            rec["acc_status"] = "credit_unsettled"
+            rec["payment_method"] = "company_pos"
+            rec["paid_at"] = get_today_jalali()
+            rec["actual_paid_amount"] = fin["total_payable"]
+            rec["order_data"]["actual_paid_amount"] = fin["total_payable"]
+            rec["order_data"]["doc_type"] = "فاکتور"
+            ADMIN_SELECTED_CREDIT_OIDS.add(str(oid))
+            ADMIN_SELECTED_SETTLE_OIDS.discard(str(oid))
+            save_accounting_db()
+            fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
+            await query.answer("💚 کارت‌کشی ثبت شد و سود معامله به عنوان بستانکاری شما ثبت گردید!", show_alert=True)
+            msg_pos = (
+                f"💚 **سفارش `#{to_fa_num(oid)}` ({rec['order_data'].get('customer_title', '')}) روی کارت‌خوان شرکت ثبت شد!**\n\n"
+                f"💳 مبلغ کارت‌کشیده‌شده روی کارت‌خوان شرکت: `{to_fa_num(fin['actual_paid_amount'], comma=True)} ریال`\n"
+                f"🏭 سهم کارخانه (با ۲۰٪ تخفیف): `{to_fa_num(fin['factory_payable_total'], comma=True)} ریال`\n"
+                f"💚 **بستانکاری شما از کارخانه (سود معامله):** **`{to_fa_num(fin['net_profit'], comma=True)} ریال`** (`{to_fa_num(fin['net_profit'] // 10, comma=True)} تومان`)\n\n"
+                "📌 این سفارش به لیست **«💚 سفارشات بستانکار از کارخانه»** منتقل شد و هنگام تسویه از بدهی شما به کارخانه کسر می‌شود."
+            )
+            kb_after_pos = InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("💚 مشاهده سفارشات بستانکار از کارخانه", callback_data="acc_menu_credit:0")],
+                    [InlineKeyboardButton("💳 مشاهده سفارشات تسویه‌نشده با کارخانه", callback_data="acc_menu_unsettled:0")],
+                    [InlineKeyboardButton("📂 بازگشت به سفارش‌های باز", callback_data="acc_menu_open:0")],
+                ]
+            )
+            if query.message.document or query.message.photo:
+                await query.message.reply_text(msg_pos, parse_mode="Markdown", reply_markup=kb_after_pos)
+            else:
+                await query.edit_message_text(msg_pos, parse_mode="Markdown", reply_markup=kb_after_pos)
             return
 
         if data.startswith("acc_paid_exact:"):
@@ -6368,11 +6823,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ADMIN_STATE.pop(chat_id, None)
             fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
             rec["acc_status"] = "paid_unsettled"
+            rec["payment_method"] = "direct"
             rec["paid_at"] = get_today_jalali()
             rec["actual_paid_amount"] = fin["total_payable"]
             rec["order_data"]["actual_paid_amount"] = fin["total_payable"]
             rec["order_data"]["doc_type"] = "فاکتور"
             ADMIN_SELECTED_SETTLE_OIDS.add(str(oid))
+            ADMIN_SELECTED_CREDIT_OIDS.discard(str(oid))
             save_accounting_db()
             fin = calculate_order_financials(rec["order_data"]["items"], order_data=rec["order_data"], ord_rec=rec)
             await query.answer("✅ پرداخت دقیق ثبت شد و سفارش به تسویه‌نشده‌ها منتقل گردید!", show_alert=True)
@@ -6410,6 +6867,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ACCOUNTING_ORDERS.pop(str(oid), None)
             ACTIVE_PAYMENT_ORDERS.pop(str(oid), None)
             ADMIN_SELECTED_SETTLE_OIDS.discard(str(oid))
+            ADMIN_SELECTED_CREDIT_OIDS.discard(str(oid))
             save_accounting_db()
             await query.answer(f"🗑 سفارش باز #{to_fa_num(oid)} حذف شد.", show_alert=True)
             txt, kb = build_open_orders_list_text_and_kb(page=0)
@@ -6433,6 +6891,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
             return
 
+        if data.startswith("acc_menu_credit:"):
+            ADMIN_STATE.pop(chat_id, None)
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            page = int(data.split(":")[1])
+            txt, kb = build_credit_orders_text_and_kb(page=page)
+            if query.message.document or query.message.photo:
+                await query.message.reply_text(txt, parse_mode="Markdown", reply_markup=kb)
+            else:
+                await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
+            return
+
         if data.startswith("acc_toggle_sel:"):
             _, oid, page_s = data.split(":")
             oid = str(oid)
@@ -6442,6 +6914,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ADMIN_SELECTED_SETTLE_OIDS.add(oid)
             await query.answer()
             txt, kb = build_unsettled_orders_text_and_kb(page=int(page_s))
+            await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
+            return
+
+        if data.startswith("acc_toggle_credit:"):
+            _, oid, page_s = data.split(":")
+            oid = str(oid)
+            if oid in ADMIN_SELECTED_CREDIT_OIDS:
+                ADMIN_SELECTED_CREDIT_OIDS.discard(oid)
+            else:
+                ADMIN_SELECTED_CREDIT_OIDS.add(oid)
+            await query.answer()
+            txt, kb = build_credit_orders_text_and_kb(page=int(page_s))
             await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
             return
 
@@ -6457,8 +6941,25 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if data.startswith("acc_unsel_all:"):
             page = int(data.split(":")[1])
             ADMIN_SELECTED_SETTLE_OIDS.clear()
-            await query.answer("⬜️ انتخاب همه لغو شد.")
+            await query.answer("⬜️ انتخاب همه بدهی‌ها لغو شد.")
             txt, kb = build_unsettled_orders_text_and_kb(page=page)
+            await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
+            return
+
+        if data.startswith("acc_sel_all_credit:"):
+            page = int(data.split(":")[1])
+            for rec in get_orders_by_acc_status("credit_unsettled"):
+                ADMIN_SELECTED_CREDIT_OIDS.add(str(rec["order_id"]))
+            await query.answer("☑️ همه سفارشات بستانکار برای کسر در تسویه انتخاب شدند.")
+            txt, kb = build_credit_orders_text_and_kb(page=page)
+            await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
+            return
+
+        if data.startswith("acc_unsel_all_credit:"):
+            page = int(data.split(":")[1])
+            ADMIN_SELECTED_CREDIT_OIDS.clear()
+            await query.answer("⬜️ انتخاب همه بستانکاری‌ها لغو شد.")
+            txt, kb = build_credit_orders_text_and_kb(page=page)
             await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
             return
 
@@ -6498,6 +6999,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     ],
                     [
                         InlineKeyboardButton(
+                            "💚 تبدیل به کارت‌خوان شرکت (انتقال به بستانکار)",
+                            callback_data=f"acc_arch_to_credit:{oid}:0",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
                             "🧾 تسویه همین سفارش با کارخانه (صدور فاکتور ۲۰٪ تخفیف)",
                             callback_data=f"acc_settle_one:{oid}",
                         )
@@ -6514,28 +7021,83 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
             return
 
+        if data.startswith("acc_view_credit:"):
+            oid = data.split(":")[1]
+            rec = ACCOUNTING_ORDERS.get(str(oid))
+            if not rec:
+                await query.answer("⚠️ سفارش یافت نشد.", show_alert=True)
+                return
+            await query.answer()
+            od = rec["order_data"]
+            fin = calculate_order_financials(od["items"], order_data=od, ord_rec=rec)
+            carton_stats = calculate_order_cartons(od["items"])
+            diff_badge = format_payment_diff_badge(fin["payment_diff"])
+            txt = (
+                f"💚 **جزئیات سفارش بستانکار (کارت‌خوان شرکت) `#{to_fa_num(oid)}`**\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"👤 **مشتری:** `{od.get('customer_title', '')}`\n"
+                f"📅 **تاریخ کارت‌کشی:** `{to_fa_num(rec.get('paid_at') or od.get('date', ''))}`\n"
+                f"📦 **تعداد کل:** `{to_fa_num(fin['total_qty'])} دست` (`{carton_stats['summary_full']}`)\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"🧾 **مبلغ فاکتور:** `{to_fa_num(fin['total_payable'], comma=True)} ریال`\n"
+                f"💳 **مبلغ کارت‌کشیده‌شده روی کارت‌خوان شرکت:** `{to_fa_num(fin['actual_paid_amount'], comma=True)} ریال`\n"
+                f"⚖️ **وضعیت نسبت به فاکتور:** `{diff_badge}`\n"
+                f"🏭 **سهم کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(fin['factory_payable_total'], comma=True)} ریال`\n"
+                f"💚 **مبلغ بستانکاری شما از کارخانه (سود معامله):** **`{to_fa_num(fin['net_profit'], comma=True)} ریال`**"
+            )
+            kb = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "💳 ویرایش مبلغ کارت‌کشیده‌شده",
+                            callback_data=f"acc_mark_pos:{oid}",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "↩️ تبدیل به واریز عادی (انتقال به تسویه‌نشده با کارخانه)",
+                            callback_data=f"acc_arch_to_unsettled:{oid}:0",
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton("📥 دریافت PDF فاکتور مشتری", callback_data=f"acc_dl_pdf:{oid}"),
+                        InlineKeyboardButton("↩️ بازگردانی به سفارش باز", callback_data=f"acc_reopen_unsettled:{oid}"),
+                    ],
+                    [
+                        InlineKeyboardButton("🔙 بازگشت به لیست بستانکاری‌ها", callback_data="acc_menu_credit:0")
+                    ],
+                ]
+            )
+            await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
+            return
+
         if data.startswith("acc_reopen_unsettled:"):
             oid = data.split(":")[1]
             rec = ACCOUNTING_ORDERS.get(str(oid))
+            prev_st = rec.get("acc_status") if rec else "paid_unsettled"
             if rec:
                 rec["acc_status"] = "open"
                 ADMIN_SELECTED_SETTLE_OIDS.discard(str(oid))
+                ADMIN_SELECTED_CREDIT_OIDS.discard(str(oid))
                 save_accounting_db()
             await query.answer("↩️ سفارش به لیست سفارش‌های باز منتقل شد.")
-            txt, kb = build_unsettled_orders_text_and_kb(page=0)
+            txt, kb = build_credit_orders_text_and_kb(page=0) if prev_st == "credit_unsettled" else build_unsettled_orders_text_and_kb(page=0)
             await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
             return
 
         if data in ("acc_settle_selected", "acc_settle_all") or data.startswith("acc_settle_one:"):
             global SETTLEMENT_BATCH_COUNTER
             unsettled_list = get_orders_by_acc_status("paid_unsettled")
+            credit_list = get_orders_by_acc_status("credit_unsettled")
             if data == "acc_settle_all":
-                target_records = unsettled_list
+                target_records = unsettled_list + credit_list
             elif data.startswith("acc_settle_one:"):
                 one_oid = data.split(":")[1]
-                target_records = [r for r in unsettled_list if str(r["order_id"]) == str(one_oid)]
+                target_records = [r for r in (unsettled_list + credit_list) if str(r["order_id"]) == str(one_oid)]
             else:
-                target_records = [r for r in unsettled_list if str(r["order_id"]) in ADMIN_SELECTED_SETTLE_OIDS]
+                sel_debts = [r for r in unsettled_list if str(r["order_id"]) in ADMIN_SELECTED_SETTLE_OIDS]
+                sel_credits = [r for r in credit_list if str(r["order_id"]) in ADMIN_SELECTED_CREDIT_OIDS]
+                target_records = sel_debts + sel_credits
 
             if not target_records:
                 await query.answer("⚠️ لطفاً حداقل یک سفارش را برای تسویه انتخاب کنید.", show_alert=True)
@@ -6543,7 +7105,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             SETTLEMENT_BATCH_COUNTER += 1
             batch_id = str(SETTLEMENT_BATCH_COUNTER)
-            await query.answer("⏳ در حال صدور فاکتور تسویه با کارخانه (با ۲۰٪ تخفیف)...")
+            await query.answer("⏳ در حال صدور فاکتور تسویه با کارخانه و محاسبه حاصل کل...")
 
             try:
                 pdf_bytes, summary = generate_factory_settlement_pdf_bytes(target_records, batch_id)
@@ -6553,9 +7115,32 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     rec["settled_at"] = today_j
                     rec["settlement_batch_id"] = batch_id
                     ADMIN_SELECTED_SETTLE_OIDS.discard(str(rec["order_id"]))
+                    ADMIN_SELECTED_CREDIT_OIDS.discard(str(rec["order_id"]))
                 save_accounting_db()
 
                 oids_str = "، ".join(summary["order_ids"])
+                net_settle = summary["net_settlement_payable"]
+                credit_block = ""
+                if summary["credit_orders_count"] > 0:
+                    c_oids_str = "، ".join(summary["credit_order_ids"])
+                    credit_block = (
+                        f"💳 **بدهی سفارشات تسویه‌نشده ({to_fa_num(summary['debt_orders_count'])} سفارش):** `{to_fa_num(summary['total_debt_factory_payable'], comma=True)} ریال`\n"
+                        f"💚 **کسر بستانکاری کارت‌خوان شرکت ({to_fa_num(summary['credit_orders_count'])} سفارش: `{c_oids_str}`):** `-{to_fa_num(summary['total_credit_deduction'], comma=True)} ریال`\n"
+                    )
+
+                if net_settle > 0:
+                    net_settle_line = (
+                        f"⚖️ **حاصل کل قابل پرداخت به کارخانه (پس از کسر بستانکاری‌ها):**\n"
+                        f"   **`{to_fa_num(net_settle, comma=True)} ریال`** (`{to_fa_num(net_settle // 10, comma=True)} تومان`)\n"
+                    )
+                elif net_settle < 0:
+                    net_settle_line = (
+                        f"💚 **حاصل کل بستانکاری شما از کارخانه (طلب شما از شرکت):**\n"
+                        f"   **`{to_fa_num(abs(net_settle), comma=True)} ریال`** (`{to_fa_num(abs(net_settle) // 10, comma=True)} تومان`)\n"
+                    )
+                else:
+                    net_settle_line = "⚖️ **حاصل کل تسویه با کارخانه:** ✅ **`۰ ریال (تسویه کامل)`**\n"
+
                 cap = (
                     f"🏭 **فاکتور رسمی تسویه با کارخانه (با ۲۰٪ تخفیف همکاری)**\n"
                     f"🔢 **شماره تسویه:** `#{to_fa_num(batch_id)}` | 📅 **تاریخ:** `{to_fa_num(today_j)}`\n"
@@ -6565,17 +7150,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"💵 **مجموع دریافتی واقعی از مشتریان:** `{to_fa_num(summary['total_customer_revenue'], comma=True)} ریال`\n"
                     f"🏭 **جمع به قیمت لیست کارخانه:** `{to_fa_num(summary['total_factory_list'], comma=True)} ریال`\n"
                     f"🎁 **کسر ۲۰٪ تخفیف کارخانه:** `-{to_fa_num(summary['total_factory_discount'], comma=True)} ریال`\n"
-                    f"💳 **مبلغ خالص قابل پرداخت به کارخانه:**\n"
-                    f"   **`{to_fa_num(summary['total_factory_payable'], comma=True)} ریال`** (`{to_fa_num(summary['total_factory_payable'] // 10, comma=True)} تومان`)\n"
+                    f"{credit_block}"
+                    f"{net_settle_line}"
                     "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💎 **سود خالص قطعی شما از این تسویه:**\n"
+                    f"💎 **سود خالص قطعی شما از این مجموعه:**\n"
                     f"   **`{to_fa_num(summary['net_profit'], comma=True)} ریال`** (`{to_fa_num(summary['net_profit'] // 10, comma=True)} تومان`)\n\n"
-                    "🗄 _سفارش‌های بالا با موفقیت به بخش «بایگانی سفارشات تسویه‌شده» منتقل شدند._"
+                    "🗄 _تمامی سفارش‌های بالا با موفقیت به بخش «بایگانی سفارشات تسویه‌شده» منتقل شدند._"
                 )
                 kb_done = InlineKeyboardMarkup(
                     [
                         [InlineKeyboardButton("🗄 مشاهده بایگانی تسویه‌شده‌ها", callback_data="acc_menu_archived:0")],
                         [InlineKeyboardButton("💳 بازگشت به سفارشات تسویه‌نشده", callback_data="acc_menu_unsettled:0")],
+                        [InlineKeyboardButton("💚 مشاهده سفارشات بستانکار", callback_data="acc_menu_credit:0")],
                         [InlineKeyboardButton("💼 داشبورد حسابداری", callback_data="acc_dashboard")],
                     ]
                 )
@@ -6609,14 +7195,47 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
             return
 
-        if data.startswith("acc_unarchive:"):
-            oid = data.split(":")[1]
+        if data.startswith("acc_unarchive:") or data.startswith("acc_arch_to_unsettled:"):
+            parts = data.split(":")
+            oid = parts[1]
+            page_back = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
             rec = ACCOUNTING_ORDERS.get(str(oid))
+            prev_st = rec.get("acc_status") if rec else "settled_archived"
             if rec:
                 rec["acc_status"] = "paid_unsettled"
+                rec["payment_method"] = "direct"
+                rec["settled_at"] = ""
+                rec["settlement_batch_id"] = ""
+                ADMIN_SELECTED_SETTLE_OIDS.add(str(oid))
+                ADMIN_SELECTED_CREDIT_OIDS.discard(str(oid))
                 save_accounting_db()
-            await query.answer("↩️ سفارش به لیست تسویه‌نشده‌ها بازگردانده شد.")
-            txt, kb = build_archived_orders_text_and_kb(page=0)
+            await query.answer("↩️ سفارش به بخش «تسویه‌نشده با کارخانه» انتقال یافت.")
+            if prev_st == "credit_unsettled":
+                txt, kb = build_credit_orders_text_and_kb(page=0)
+            else:
+                txt, kb = build_archived_orders_text_and_kb(page=page_back)
+            await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
+            return
+
+        if data.startswith("acc_arch_to_credit:"):
+            parts = data.split(":")
+            oid = parts[1]
+            page_back = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+            rec = ACCOUNTING_ORDERS.get(str(oid))
+            prev_st = rec.get("acc_status") if rec else "settled_archived"
+            if rec:
+                rec["acc_status"] = "credit_unsettled"
+                rec["payment_method"] = "company_pos"
+                rec["settled_at"] = ""
+                rec["settlement_batch_id"] = ""
+                ADMIN_SELECTED_CREDIT_OIDS.add(str(oid))
+                ADMIN_SELECTED_SETTLE_OIDS.discard(str(oid))
+                save_accounting_db()
+            await query.answer("💚 سفارش به بخش «سفارشات بستانکار از کارخانه» انتقال یافت.")
+            if prev_st == "paid_unsettled":
+                txt, kb = build_unsettled_orders_text_and_kb(page=0)
+            else:
+                txt, kb = build_archived_orders_text_and_kb(page=page_back)
             await query.edit_message_text(txt, parse_mode="Markdown", reply_markup=kb)
             return
 
