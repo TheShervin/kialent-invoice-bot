@@ -2654,6 +2654,40 @@ body {{
 </html>"""
 
 
+def html_to_pdf_bytes(html_str: str) -> bytes:
+    try:
+        import weasyprint
+        return weasyprint.HTML(string=html_str).write_pdf()
+    except ImportError:
+        pass
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        html_path = os.path.join(tmpdir, "invoice.html")
+        pdf_path = os.path.join(tmpdir, "invoice.pdf")
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write(html_str)
+
+        for browser in ["chromium", "chromium-browser", "google-chrome", "msedge"]:
+            bin_path = shutil.which(browser)
+            if bin_path:
+                subprocess.run(
+                    [
+                        bin_path,
+                        "--headless",
+                        "--disable-gpu",
+                        "--no-sandbox",
+                        f"--print-to-pdf={pdf_path}",
+                        "--no-pdf-header-footer",
+                        html_path,
+                    ],
+                    check=True,
+                )
+                with open(pdf_path, "rb") as pf:
+                    return pf.read()
+
+    raise RuntimeError("برای ساخت PDF لطفاً weasyprint یا مرورگر Chromium نصب باشد.")
+
+
 def generate_pdf_bytes(order_data: dict) -> bytes:
     html_str = render_invoice_html(
         doc_type=order_data["doc_type"],
@@ -2664,10 +2698,13 @@ def generate_pdf_bytes(order_data: dict) -> bytes:
         attachment="دارد",
         order_data=order_data,
     )
+    return html_to_pdf_bytes(html_str)
 
+
+def _unused_old_pdf_tail():
     try:
         import weasyprint
-        return weasyprint.HTML(string=html_str).write_pdf()
+        return b""
     except ImportError:
         pass
 
@@ -2731,6 +2768,7 @@ PRE_SELECTED_ORDER_CUSTOMER = {}     # chat_id -> full_title (مشتری انت�
 ADMIN_SELECTED_SETTLE_OIDS = set()   # مجموعه‌ای از oid سفارش‌های تسویه‌نشده انتخاب‌شده برای تسویه با کارخانه
 ADMIN_SELECTED_CREDIT_OIDS = set()   # مجموعه‌ای از oid سفارش‌های بستانکار (کارت‌خوان شرکت) انتخاب‌شده برای کسر در تسویه
 SETTLEMENT_BATCH_COUNTER = 5000
+PENDING_SETTLEMENT_BATCHES = {}      # batch_id -> dict(order_ids, settled_at, summary)
 
 JALALI_MONTH_NAMES = {
     1: "فروردین",
@@ -3087,13 +3125,451 @@ def compute_customer_sales_and_profit_stats(month_key: str = "all") -> list:
     return result
 
 
+def render_factory_settlement_html(selected_records: list, batch_id: str, summary: dict, aggregated_items: list) -> str:
+    """
+    طراحی HTML رسمی فاکتور تسویه با کارخانه:
+    بخش ۱: تفکیک به ترتیب سفارش (هر سفارش یک جدول مستقل + کادر نحوه پرداخت زیر جدول آن سفارش)
+           - اگر نقدی/واریز به مدیر باشد: مبلغ قابل پرداخت به کارخانه (با ۲۰٪ تخفیف) نمایش داده می‌شود.
+           - اگر کارت کشیده شده روی کارت‌خوان شرکت باشد: مبلغ کارت‌کشیده‌شده و میزان بستانکاری شما نمایش داده می‌شود.
+    بخش ۲: فاکتور تجمیعی نهایی (شامل همه لنت‌ها از همه نوع پرداخت‌ها) + جمع کل مبلغی که باید به کارخانه داده می‌شد،
+           جمع کل مبلغ کارت‌کشیده‌شده روی کارت‌خوان شرکت، و مابه‌التفاوت نهایی (پرداختی شما به کارخانه یا طلب شما از کارخانه).
+    """
+    today_j = get_today_jalali()
+    order_blocks_html = []
+
+    for idx_ord, rec in enumerate(selected_records, start=1):
+        oid = str(rec.get("order_id", ""))
+        od = rec.get("order_data", {})
+        items = od.get("items", [])
+        cust = od.get("customer_title", "مشتری گرامی")
+        ord_date = to_fa_num(od.get("date") or rec.get("created_at") or today_j)
+        paid_dt = to_fa_num(rec.get("paid_at") or ord_date)
+        is_pos = (rec.get("acc_status") == "credit_unsettled") or (rec.get("payment_method") == "company_pos")
+        fin = calculate_order_financials(items, order_data=od, ord_rec=rec)
+        c_stats = calculate_order_cartons(items)
+
+        rows_html = ""
+        for r_i, it in enumerate(items, start=1):
+            f_list, f_pay = get_item_factory_prices(it)
+            q = int(it.get("qty", 0))
+            line_f_list = q * f_list
+            bg = "#ffffff" if r_i % 2 == 1 else "#f6f8fa"
+            rows_html += f"""
+            <tr style="background-color: {bg};">
+                <td class="col-idx">{to_fa_num(r_i)}</td>
+                <td class="col-wva" dir="ltr">{it.get('wva', '')}</td>
+                <td class="col-name">{it.get('name', '')}</td>
+                <td class="col-qty">{to_fa_num(q)}</td>
+                <td class="col-price">{to_fa_num(f_list, comma=True)}</td>
+                <td class="col-total">{to_fa_num(line_f_list, comma=True)}</td>
+            </tr>
+            """
+
+        if is_pos:
+            badge_html = '<span class="pay-badge badge-pos">💳 کارت کشیده شده روی کارت‌خوان شرکت</span>'
+            pay_box_html = f"""
+            <div class="order-pay-box pay-box-pos">
+                <table class="mini-pay-table">
+                    <tr>
+                        <td class="mp-label">نحوه پرداخت این سفارش:</td>
+                        <td class="mp-val"><strong>کارت کشیده شده روی کارت‌خوان شرکت</strong> (تاریخ: {paid_dt})</td>
+                    </tr>
+                    <tr>
+                        <td class="mp-label">جمع به قیمت لیست کارخانه / سهم کارخانه (با ۲۰٪ تخفیف):</td>
+                        <td class="mp-val">{to_fa_num(fin['factory_list_total'], comma=True)} ریال &nbsp;|&nbsp; سهم کارخانه (۸۰٪): <strong>{to_fa_num(fin['factory_payable_total'], comma=True)} ریال</strong></td>
+                    </tr>
+                    <tr>
+                        <td class="mp-label">مبلغ کارت کشیده شده روی کارت‌خوان شرکت:</td>
+                        <td class="mp-val"><strong>{to_fa_num(fin['actual_paid_amount'], comma=True)} ریال</strong> ({to_fa_num(fin['actual_paid_amount'] // 10, comma=True)} تومان)</td>
+                    </tr>
+                    <tr class="mp-highlight-pos">
+                        <td class="mp-label">میزان بستانکاری شما از کارخانه بابت این سفارش:</td>
+                        <td class="mp-val"><strong>{to_fa_num(fin['net_profit'], comma=True)} ریال</strong> ({to_fa_num(fin['net_profit'] // 10, comma=True)} تومان)</td>
+                    </tr>
+                </table>
+            </div>
+            """
+        else:
+            badge_html = '<span class="pay-badge badge-cash">💵 پرداخت نقدی / واریز به مدیر</span>'
+            pay_box_html = f"""
+            <div class="order-pay-box pay-box-cash">
+                <table class="mini-pay-table">
+                    <tr>
+                        <td class="mp-label">نحوه پرداخت این سفارش:</td>
+                        <td class="mp-val"><strong>پرداخت نقدی / واریز به حساب مدیر</strong> (تاریخ: {paid_dt})</td>
+                    </tr>
+                    <tr>
+                        <td class="mp-label">جمع به قیمت لیست کارخانه / کسر ۲۰٪ تخفیف کارخانه:</td>
+                        <td class="mp-val">{to_fa_num(fin['factory_list_total'], comma=True)} ریال &nbsp;|&nbsp; تخفیف ۲۰٪: <span dir="ltr">-{to_fa_num(fin['factory_discount_amount'], comma=True)}</span> ریال</td>
+                    </tr>
+                    <tr class="mp-highlight-cash">
+                        <td class="mp-label">مبلغ قابل پرداخت شما به کارخانه بابت این سفارش (۸۰٪ لیست):</td>
+                        <td class="mp-val"><strong>{to_fa_num(fin['factory_payable_total'], comma=True)} ریال</strong> ({to_fa_num(fin['factory_payable_total'] // 10, comma=True)} تومان)</td>
+                    </tr>
+                </table>
+            </div>
+            """
+
+        order_blocks_html.append(f"""
+        <div class="order-card">
+            <div class="order-card-header">
+                <div class="oc-title">سفارش {to_fa_num(idx_ord)} — کد #{to_fa_num(oid)} | {cust}</div>
+                <div class="oc-meta">تاریخ: {ord_date} &nbsp;|&nbsp; تعداد: {to_fa_num(fin['total_qty'])} دست ({c_stats['summary_short']}) &nbsp;|&nbsp; {badge_html}</div>
+            </div>
+            <table class="items-table">
+                <thead>
+                    <tr>
+                        <th class="col-idx">#</th>
+                        <th class="col-wva">شماره فنی</th>
+                        <th class="col-name" style="text-align: center !important;">نام قطعه خودرو</th>
+                        <th class="col-qty">تعداد<br>(دست)</th>
+                        <th class="col-price">فی لیست کارخانه<br>(ریال)</th>
+                        <th class="col-total">جمع لیست کارخانه<br>(ریال)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows_html}
+                </tbody>
+            </table>
+            {pay_box_html}
+        </div>
+        """)
+
+    agg_rows_html = ""
+    for a_i, it in enumerate(aggregated_items, start=1):
+        q = int(it.get("qty", 0))
+        u_p = int(it.get("factory_unit_price", it.get("unit_price", 0)))
+        line_t = q * u_p
+        bg = "#ffffff" if a_i % 2 == 1 else "#f5f5f5"
+        agg_rows_html += f"""
+        <tr style="background-color: {bg};">
+            <td class="col-idx">{to_fa_num(a_i)}</td>
+            <td class="col-wva" dir="ltr">{it.get('wva', '')}</td>
+            <td class="col-name">{it.get('name', '')}</td>
+            <td class="col-qty">{to_fa_num(q)}</td>
+            <td class="col-price">{to_fa_num(u_p, comma=True)}</td>
+            <td class="col-total">{to_fa_num(line_t, comma=True)}</td>
+        </tr>
+        """
+
+    total_factory_list = int(summary["total_factory_list"])
+    total_factory_discount = int(summary["total_factory_discount"])
+    total_factory_payable = int(summary["total_factory_payable"])
+    total_credit_swiped = int(summary["total_credit_swiped"])
+    net_settlement = total_factory_payable - total_credit_swiped
+
+    if net_settlement > 0:
+        final_label = "مابه‌التفاوت نهایی — مبلغ قابل پرداخت شما به کارخانه"
+        final_val_str = f"{to_fa_num(net_settlement, comma=True)} ریال"
+        final_words = f"{num_to_persian_words(net_settlement)} ریال (بدهکار به کارخانه)"
+        final_row_style = "background-color: #ffebee; color: #b71c1c;"
+    elif net_settlement < 0:
+        final_label = "مابه‌التفاوت نهایی — مبلغ قابل پرداخت کارخانه به شما (بستانکاری شما)"
+        final_val_str = f"{to_fa_num(abs(net_settlement), comma=True)} ریال"
+        final_words = f"{num_to_persian_words(abs(net_settlement))} ریال (طلب/بستانکاری شما از کارخانه)"
+        final_row_style = "background-color: #e8f5e9; color: #1b5e20;"
+    else:
+        final_label = "مابه‌التفاوت نهایی — تراز حساب با کارخانه"
+        final_val_str = "۰ ریال"
+        final_words = "صفر ریال (تسویه کامل)"
+        final_row_style = "background-color: #e3f2fd; color: #0d47a1;"
+
+    header_block = f"""
+        <table class="header-table">
+            <tr>
+                <td class="header-right">
+                    <div class="logo-box">
+                        <img class="logo-img" src="data:image/jpeg;base64,{LOGO_B64}">
+                        <div class="company-name">شرکت کیالنت البرز نور</div>
+                    </div>
+                </td>
+                <td class="header-center">
+                    <img class="bnk-img" src="data:image/jpeg;base64,{BNK_B64}">
+                </td>
+                <td class="header-left">
+                    <table class="meta-table">
+                        <tr>
+                            <td class="meta-label">تاریخ:</td>
+                            <td class="meta-val">{to_fa_num(today_j)}</td>
+                        </tr>
+                        <tr>
+                            <td class="meta-label">شماره تسویه:</td>
+                            <td class="meta-val">{to_fa_num(batch_id)}</td>
+                        </tr>
+                        <tr>
+                            <td class="meta-label">تعداد سفارش:</td>
+                            <td class="meta-val">{to_fa_num(summary['orders_count'])} سفارش</td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+        <hr class="header-line">
+    """
+
+    footer_block = """
+    <div class="footer-block">
+        تلفن ثابت: ۷۰-۶۹-۰۱۱۵۲۳۵۸۴۶۸ &nbsp;&nbsp; فکس: ۰۱۱۵۲۳۵۸۴۷۸ &nbsp;&nbsp; تلفن همراه، تلگرام، واتساپ، بله: ۰۹۱۲۰۷۵۳۹۵۸ اکبری
+    </div>
+    """
+
+    return f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<style>
+@page {{
+    size: A4 portrait;
+    margin: 12mm 16mm 14mm 16mm;
+}}
+* {{
+    box-sizing: border-box;
+    font-family: 'Vazirmatn', 'IRANSans', 'B Nazanin', 'Noto Sans Arabic', 'Tahoma', sans-serif;
+}}
+body {{
+    margin: 0;
+    padding: 0;
+    direction: rtl;
+    color: #111;
+    font-size: 9.5pt;
+    line-height: 1.5;
+}}
+.page-break {{
+    page-break-before: always;
+    break-before: page;
+}}
+.header-table {{
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 2mm;
+}}
+.header-table td {{
+    vertical-align: middle;
+    padding: 0;
+}}
+.header-right {{ width: 32%; text-align: right; }}
+.logo-box {{ display: inline-block; text-align: center; }}
+.logo-img {{ height: 15mm; width: auto; display: block; margin: 0 auto 1mm auto; }}
+.company-name {{ font-size: 9.2pt; font-weight: bold; color: #111; }}
+.header-center {{ width: 36%; text-align: center; }}
+.bnk-img {{ height: 15mm; width: auto; }}
+.header-left {{ width: 32%; text-align: left; font-size: 8.8pt; line-height: 1.6; }}
+.meta-table {{ margin-right: auto; margin-left: 0; border-collapse: collapse; direction: rtl; }}
+.meta-table td {{ padding: 0.4mm 1.5mm; font-size: 8.8pt; }}
+.meta-label {{ text-align: right; color: #222; }}
+.meta-val {{ text-align: center; font-weight: bold; }}
+.header-line {{ border: none; border-top: 1px solid #777; margin: 2mm 0 5mm 0; }}
+.doc-title {{
+    text-align: right;
+    font-size: 12.5pt;
+    font-weight: bold;
+    margin: 2mm 0 4mm 0;
+    color: #1a237e;
+}}
+.order-card {{
+    border: 1px solid #b0bec5;
+    border-radius: 4px;
+    padding: 3mm;
+    margin-bottom: 5mm;
+    page-break-inside: avoid;
+    break-inside: avoid;
+}}
+.order-card-header {{
+    background-color: #eceff1;
+    padding: 2mm 3mm;
+    border-radius: 3px;
+    margin-bottom: 2.5mm;
+    border-right: 4px solid #1a237e;
+}}
+.oc-title {{
+    font-size: 10.2pt;
+    font-weight: bold;
+    color: #111;
+}}
+.oc-meta {{
+    font-size: 8.6pt;
+    color: #333;
+    margin-top: 1mm;
+}}
+.pay-badge {{
+    display: inline-block;
+    padding: 0.4mm 2mm;
+    border-radius: 3px;
+    font-size: 8.3pt;
+    font-weight: bold;
+}}
+.badge-cash {{ background-color: #fff3e0; color: #e65100; border: 1px solid #ffb74d; }}
+.badge-pos {{ background-color: #e0f2f1; color: #004d40; border: 1px solid #4db6ac; }}
+.items-table {{
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 2.5mm;
+    border: 1px solid #999;
+}}
+.items-table th {{
+    background-color: #d6dce4;
+    color: #000;
+    font-weight: bold;
+    font-size: 9pt;
+    padding: 1.8mm 1.5mm;
+    border: 1px solid #999;
+    text-align: center;
+}}
+.items-table td {{
+    padding: 1.6mm 1.5mm;
+    border-left: 1px solid #ccc;
+    border-right: 1px solid #ccc;
+    border-bottom: 1px solid #ddd;
+    font-size: 8.8pt;
+    text-align: center;
+}}
+.col-idx {{ width: 5%; }}
+.col-wva {{ width: 15%; font-family: 'Noto Sans', sans-serif; font-weight: 500; }}
+.col-name {{ width: 42%; text-align: right !important; padding-right: 2.5mm !important; }}
+.col-qty {{ width: 10%; }}
+.col-price {{ width: 14%; }}
+.col-total {{ width: 14%; }}
+.order-pay-box {{
+    border-radius: 3px;
+    padding: 2mm 2.5mm;
+    font-size: 8.8pt;
+}}
+.pay-box-cash {{ background-color: #fff8e1; border: 1px solid #ffe082; }}
+.pay-box-pos {{ background-color: #e0f2f1; border: 1px solid #80cbc4; }}
+.mini-pay-table {{ width: 100%; border-collapse: collapse; }}
+.mini-pay-table td {{ padding: 0.8mm 1.5mm; border-bottom: 1px dashed #cfd8dc; }}
+.mini-pay-table tr:last-child td {{ border-bottom: none; }}
+.mp-label {{ width: 42%; color: #333; font-weight: 500; }}
+.mp-val {{ width: 58%; text-align: left; color: #111; }}
+.mp-highlight-cash td {{ color: #bf360c; font-weight: bold; font-size: 9.2pt; }}
+.mp-highlight-pos td {{ color: #004d40; font-weight: bold; font-size: 9.2pt; }}
+.summary-container {{ width: 100%; margin-top: 4mm; margin-bottom: 5mm; }}
+.summary-table {{
+    width: 82%;
+    margin-right: auto;
+    margin-left: 0;
+    border-collapse: collapse;
+    border: 1.5px solid #666;
+}}
+.summary-table td {{
+    border: 1px solid #888;
+    padding: 2mm 3mm;
+    font-size: 9.5pt;
+}}
+.sum-label {{ font-weight: bold; text-align: right; width: 62%; }}
+.sum-amount {{ font-weight: bold; text-align: left; width: 38%; }}
+.sum-words {{ text-align: center; font-weight: bold; font-size: 9.5pt; background-color: #fafafa; padding: 2.2mm; }}
+.sig-box {{ width: 100%; margin-top: 6mm; page-break-inside: avoid; }}
+.sig-table {{ width: 100%; border-collapse: collapse; }}
+.sig-seller {{ width: 50%; text-align: center; vertical-align: middle; }}
+.sig-buyer {{ width: 50%; text-align: center; vertical-align: middle; }}
+.sig-img {{ height: 26mm; width: auto; }}
+.buyer-sign-label {{ font-weight: bold; font-size: 9.5pt; margin-top: 8mm; }}
+.footer-block {{
+    margin-top: 6mm;
+    padding-top: 2mm;
+    border-top: 1px solid #999;
+    text-align: center;
+    font-size: 8.5pt;
+    color: #333;
+}}
+</style>
+</head>
+<body>
+
+<div class="section-orders">
+    {header_block}
+    <div class="doc-title">ریز سفارشات فاکتور تسویه با کارخانه (به ترتیب سفارش) — کد تسویه #{to_fa_num(batch_id)}</div>
+    {"".join(order_blocks_html)}
+    {footer_block}
+</div>
+
+<div class="section-summary page-break">
+    {header_block}
+    <div class="doc-title">فاکتور تجمیعی کل لنت‌های تسویه با کارخانه (شامل تمامی سفارشات نقدی و کارت‌خوان) — کد #{to_fa_num(batch_id)}</div>
+
+    <table class="items-table">
+        <thead>
+            <tr>
+                <th class="col-idx">#</th>
+                <th class="col-wva">شماره فنی</th>
+                <th class="col-name" style="text-align: center !important;">نام قطعه خودرو</th>
+                <th class="col-qty">تعداد کل<br>(دست)</th>
+                <th class="col-price">فی لیست کارخانه<br>(ریال)</th>
+                <th class="col-total">جمع لیست کارخانه<br>(ریال)</th>
+            </tr>
+        </thead>
+        <tbody>
+            {agg_rows_html}
+        </tbody>
+    </table>
+
+    <div class="summary-container">
+        <table class="summary-table">
+            <tr>
+                <td class="sum-label">جمع کل تعداد لنت‌ها (شامل همه نوع پرداخت‌ها)</td>
+                <td class="sum-amount">{to_fa_num(summary['total_sets'])} دست ({summary['carton_summary']})</td>
+            </tr>
+            <tr>
+                <td class="sum-label">جمع کل به قیمت لیست کارخانه (کل سفارشات)</td>
+                <td class="sum-amount">{to_fa_num(total_factory_list, comma=True)} ریال</td>
+            </tr>
+            <tr style="background-color: #f1f8e9; color: #33691e;">
+                <td class="sum-label">کسر ۲۰٪ تخفیف همکاری کارخانه</td>
+                <td class="sum-amount" dir="ltr">-{to_fa_num(total_factory_discount, comma=True)} ریال</td>
+            </tr>
+            <tr style="background-color: #fff3e0;">
+                <td class="sum-label">کل مبلغی که باید به کارخانه داده می‌شد (۸۰٪ لیست — کل سفارشات)</td>
+                <td class="sum-amount">{to_fa_num(total_factory_payable, comma=True)} ریال</td>
+            </tr>
+            <tr style="background-color: #e0f2f1; color: #004d40;">
+                <td class="sum-label">کل مبلغی که روی کارت‌خوان شرکت کارت کشیده شده است ({to_fa_num(summary['credit_orders_count'])} سفارش)</td>
+                <td class="sum-amount" dir="ltr">-{to_fa_num(total_credit_swiped, comma=True)} ریال</td>
+            </tr>
+            <tr style="{final_row_style}">
+                <td class="sum-label">{final_label}</td>
+                <td class="sum-amount">{final_val_str}</td>
+            </tr>
+            <tr>
+                <td colspan="2" class="sum-words">{final_words}</td>
+            </tr>
+        </table>
+    </div>
+
+    <div class="sig-box">
+        <table class="sig-table">
+            <tr>
+                <td class="sig-seller">
+                    <img class="sig-img" src="data:image/jpeg;base64,{SIG_B64}">
+                </td>
+                <td class="sig-buyer">
+                    <div class="buyer-sign-label">تایید و امضاء واحد مالی شرکت کیالنت البرز نور</div>
+                </td>
+            </tr>
+        </table>
+    </div>
+
+    {footer_block}
+</div>
+
+</body>
+</html>"""
+
+
 def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str) -> tuple:
     """
-    ساخت فاکتور تجمیعی تسویه با کارخانه (با اعمال ۲۰٪ تخفیف روی لیست قیمت کارخانه)
-    به همراه کسر خودکار سفارشات بستانکار (کارت‌کشیده‌شده روی کارت‌خوان شرکت) و محاسبه حاصل کل تسویه.
+    ساخت فاکتور تسویه با کارخانه:
+    ۱. ابتدا هر سفارش در یک جدول مجزا همراه با نحوه پرداخت زیر آن (نقدی -> سهم کارخانه؛ کارت‌خوان -> مبلغ کارت‌کشیده و بستانکاری)
+    ۲. سپس جدول تجمیعی کل لنت‌ها (شامل همه نوع پرداخت‌ها)، کل مبلغی که باید به کارخانه داده می‌شد،
+       کل مبلغ کارت‌کشیده‌شده روی کارت‌خوان شرکت، و مابه‌التفاوت نهایی (بدهی به کارخانه یا طلب از کارخانه).
     """
-    debt_records = [r for r in selected_records if r.get("acc_status") != "credit_unsettled"]
-    credit_records = [r for r in selected_records if r.get("acc_status") == "credit_unsettled"]
+    # مرتب‌سازی سفارشات بر اساس شماره سفارش (قدیمی‌تر به جدیدتر برای خوانایی ترتیبی در فاکتور)
+    ordered_records = sorted(
+        selected_records,
+        key=lambda r: int(str(r.get("order_id", "0"))) if str(r.get("order_id", "0")).isdigit() else 0,
+    )
+    debt_records = [r for r in ordered_records if r.get("acc_status") != "credit_unsettled"]
+    credit_records = [r for r in ordered_records if r.get("acc_status") == "credit_unsettled"]
 
     aggregated_map = {}
     debt_order_ids = []
@@ -3110,12 +3586,16 @@ def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str)
     total_credit_factory_payable = 0
     total_credit_deduction = 0
 
-    for rec in selected_records:
+    all_items_for_cartons = []
+
+    for rec in ordered_records:
         oid = str(rec.get("order_id", ""))
         oid_fa = f"#{to_fa_num(oid)}"
         order_ids.append(oid_fa)
         od = rec.get("order_data", {})
-        fin = calculate_order_financials(od.get("items", []), order_data=od, ord_rec=rec)
+        items = od.get("items", [])
+        all_items_for_cartons.extend(items)
+        fin = calculate_order_financials(items, order_data=od, ord_rec=rec)
         total_customer_revenue += fin["actual_paid_amount"]
         total_factory_list += fin["factory_list_total"]
         total_factory_payable += fin["factory_payable_total"]
@@ -3130,11 +3610,8 @@ def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str)
             total_debt_factory_list += fin["factory_list_total"]
             total_debt_factory_payable += fin["factory_payable_total"]
 
-    # اقلام جدول اصلی فاکتور تسویه: اگر سفارش بدهی وجود دارد از اقلام سفارش‌های بدهی، وگرنه از کل سفارش‌های انتخابی
-    table_source_records = debt_records if debt_records else selected_records
-    for rec in table_source_records:
-        od = rec.get("order_data", {})
-        for it in od.get("items", []):
+        # تجمیع ALL لنت‌ها از همه نوع پرداخت‌ها (هم نقدی و هم کارت‌خوان)
+        for it in items:
             f_list, f_pay = get_item_factory_prices(it)
             key = (str(it.get("row_id", "")), bool(it.get("with_shim", False)))
             if key not in aggregated_map:
@@ -3155,45 +3632,19 @@ def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str)
             else:
                 aggregated_map[key]["qty"] += int(it.get("qty", 0))
 
-    settlement_items = list(aggregated_map.values())
-    net_settlement_payable = total_debt_factory_payable - total_credit_deduction
-
-    settlement_credit_info = None
-    if credit_records:
-        settlement_credit_info = {
-            "total_debt_payable": total_debt_factory_payable,
-            "total_credit_deduction": total_credit_deduction,
-            "credit_order_ids": credit_order_ids,
-            "debt_order_ids": debt_order_ids,
-            "net_settlement_payable": net_settlement_payable,
-        }
-
-    settlement_order_data = {
-        "doc_type": "فاکتور",
-        "order_mode": "wholesale",
-        "customer_title": f"تسویه کارخانه (شروین اکبری - سفارشات {', '.join(order_ids)})",
-        "date": get_today_jalali(),
-        "invoice_no": to_fa_num(batch_id),
-        "items": settlement_items,
-        "discount_type": "percent",
-        "discount_value": FACTORY_DISCOUNT_PCT,
-        "settlement_credit_info": settlement_credit_info,
-    }
-    pdf_bytes = generate_pdf_bytes(settlement_order_data)
+    aggregated_items = list(aggregated_map.values())
     total_factory_discount = max(0, total_factory_list - total_factory_payable)
+    net_settlement_payable = total_factory_payable - total_credit_swiped
     net_profit = total_customer_revenue - total_factory_payable
-
-    all_items_for_cartons = []
-    for rec in selected_records:
-        all_items_for_cartons.extend(rec.get("order_data", {}).get("items", []))
     carton_stats = calculate_order_cartons(all_items_for_cartons)
 
     summary = {
         "batch_id": batch_id,
         "order_ids": order_ids,
+        "raw_order_ids": [str(r.get("order_id", "")) for r in ordered_records],
         "debt_order_ids": debt_order_ids,
         "credit_order_ids": credit_order_ids,
-        "orders_count": len(selected_records),
+        "orders_count": len(ordered_records),
         "debt_orders_count": len(debt_records),
         "credit_orders_count": len(credit_records),
         "total_sets": carton_stats["total_sets"],
@@ -3208,6 +3659,8 @@ def generate_factory_settlement_pdf_bytes(selected_records: list, batch_id: str)
         "net_settlement_payable": net_settlement_payable,
         "net_profit": net_profit,
     }
+    html_str = render_factory_settlement_html(ordered_records, batch_id, summary, aggregated_items)
+    pdf_bytes = html_to_pdf_bytes(html_str)
     return pdf_bytes, summary
 
 
@@ -4868,6 +5321,7 @@ def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
     all_fact_list = 0
     all_fact_payable = 0
     all_profit = 0
+    all_sets = 0
 
     sel_cust_paid = 0
     sel_fact_list = 0
@@ -4875,14 +5329,11 @@ def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
     sel_profit = 0
     sel_count = 0
 
-    lines = [
-        f"💳 **سفارشات تسویه‌نشده با کارخانه ({to_fa_num(len(unsettled_list))} سفارش) — صفحه {to_fa_num(page + 1)} از {to_fa_num(total_pages)}:**\n"
-    ]
-
     for rec in unsettled_list:
         oid = rec["order_id"]
         od = rec["order_data"]
         fin = calculate_order_financials(od["items"], order_data=od, ord_rec=rec)
+        all_sets += fin["total_qty"]
         all_cust_paid += fin["actual_paid_amount"]
         all_fact_list += fin["factory_list_total"]
         all_fact_payable += fin["factory_payable_total"]
@@ -4893,6 +5344,12 @@ def build_unsettled_orders_text_and_kb(page: int = 0) -> tuple:
             sel_fact_list += fin["factory_list_total"]
             sel_fact_payable += fin["factory_payable_total"]
             sel_profit += fin["net_profit"]
+
+    lines = [
+        f"💳 **سفارشات تسویه‌نشده با کارخانه ({to_fa_num(len(unsettled_list))} سفارش) — صفحه {to_fa_num(page + 1)} از {to_fa_num(total_pages)}:**",
+        f"📦 **تعداد کل لنت‌ها:** `{to_fa_num(all_sets)} دست` | 💵 **مبلغ دریافتی از مشتریان:** `{to_fa_num(all_cust_paid, comma=True)} ریال`",
+        f"🏭 **بدهی کل به کارخانه (با ۲۰٪ تخفیف):** `{to_fa_num(all_fact_payable, comma=True)} ریال` (`{to_fa_num(all_fact_payable // 10, comma=True)} تومان`)\n",
+    ]
 
     for rec in unsettled_list[start_i:end_i]:
         oid = rec["order_id"]
@@ -5029,12 +5486,14 @@ def build_credit_orders_text_and_kb(page: int = 0) -> tuple:
     all_swiped = 0
     all_fact_share = 0
     all_credit = 0
+    all_credit_sets = 0
     sel_credit = 0
     sel_credit_count = 0
 
     for rec in credit_list:
         od = rec["order_data"]
         fin = calculate_order_financials(od["items"], order_data=od, ord_rec=rec)
+        all_credit_sets += fin["total_qty"]
         all_swiped += fin["actual_paid_amount"]
         all_fact_share += fin["factory_payable_total"]
         all_credit += fin["net_profit"]
@@ -5053,7 +5512,9 @@ def build_credit_orders_text_and_kb(page: int = 0) -> tuple:
             sel_debt_payable += dfin["factory_payable_total"]
 
     lines = [
-        f"💚 **سفارشات بستانکار از کارخانه / کارت‌خوان شرکت ({to_fa_num(len(credit_list))} سفارش) — صفحه {to_fa_num(page + 1)} از {to_fa_num(total_pages)}:**\n"
+        f"💚 **سفارشات بستانکار از کارخانه / کارت‌خوان شرکت ({to_fa_num(len(credit_list))} سفارش) — صفحه {to_fa_num(page + 1)} از {to_fa_num(total_pages)}:**",
+        f"📦 **تعداد کل لنت‌ها:** `{to_fa_num(all_credit_sets)} دست` | 💳 **مبلغ کل کارت کشیده شده:** `{to_fa_num(all_swiped, comma=True)} ریال` (`{to_fa_num(all_swiped // 10, comma=True)} تومان`)",
+        f"💚 **جمع کل بستانکاری شما از کارخانه:** `{to_fa_num(all_credit, comma=True)} ریال` (`{to_fa_num(all_credit // 10, comma=True)} تومان`)\n",
     ]
     for rec in credit_list[start_i:end_i]:
         oid = rec["order_id"]
@@ -7105,80 +7566,141 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             SETTLEMENT_BATCH_COUNTER += 1
             batch_id = str(SETTLEMENT_BATCH_COUNTER)
-            await query.answer("⏳ در حال صدور فاکتور تسویه با کارخانه و محاسبه حاصل کل...")
+            await query.answer("⏳ در حال صدور فاکتور تسویه با کارخانه (به ترتیب سفارش + تجمیعی)...")
 
             try:
                 pdf_bytes, summary = generate_factory_settlement_pdf_bytes(target_records, batch_id)
                 today_j = get_today_jalali()
-                for rec in target_records:
-                    rec["acc_status"] = "settled_archived"
-                    rec["settled_at"] = today_j
-                    rec["settlement_batch_id"] = batch_id
-                    ADMIN_SELECTED_SETTLE_OIDS.discard(str(rec["order_id"]))
-                    ADMIN_SELECTED_CREDIT_OIDS.discard(str(rec["order_id"]))
-                save_accounting_db()
+
+                # به جای انتقال خودکار به بایگانی، این بسته را در حالت انتظار تایید نگه می‌داریم تا مدیر تایید کند
+                PENDING_SETTLEMENT_BATCHES[batch_id] = {
+                    "order_ids": summary["raw_order_ids"],
+                    "settled_at": today_j,
+                    "summary": summary,
+                }
 
                 oids_str = "، ".join(summary["order_ids"])
                 net_settle = summary["net_settlement_payable"]
-                credit_block = ""
-                if summary["credit_orders_count"] > 0:
-                    c_oids_str = "، ".join(summary["credit_order_ids"])
-                    credit_block = (
-                        f"💳 **بدهی سفارشات تسویه‌نشده ({to_fa_num(summary['debt_orders_count'])} سفارش):** `{to_fa_num(summary['total_debt_factory_payable'], comma=True)} ریال`\n"
-                        f"💚 **کسر بستانکاری کارت‌خوان شرکت ({to_fa_num(summary['credit_orders_count'])} سفارش: `{c_oids_str}`):** `-{to_fa_num(summary['total_credit_deduction'], comma=True)} ریال`\n"
-                    )
 
                 if net_settle > 0:
                     net_settle_line = (
-                        f"⚖️ **حاصل کل قابل پرداخت به کارخانه (پس از کسر بستانکاری‌ها):**\n"
-                        f"   **`{to_fa_num(net_settle, comma=True)} ریال`** (`{to_fa_num(net_settle // 10, comma=True)} تومان`)\n"
+                        "⚖️ **مابه‌التفاوت نهایی (مبلغ قابل پرداخت شما به کارخانه):**\n"
+                        f"   🔴 **`{to_fa_num(net_settle, comma=True)} ریال`** (`{to_fa_num(net_settle // 10, comma=True)} تومان`)\n"
                     )
                 elif net_settle < 0:
                     net_settle_line = (
-                        f"💚 **حاصل کل بستانکاری شما از کارخانه (طلب شما از شرکت):**\n"
-                        f"   **`{to_fa_num(abs(net_settle), comma=True)} ریال`** (`{to_fa_num(abs(net_settle) // 10, comma=True)} تومان`)\n"
+                        "⚖️ **مابه‌التفاوت نهایی (مبلغ قابل پرداخت کارخانه به شما / بستانکاری):**\n"
+                        f"   💚 **`{to_fa_num(abs(net_settle), comma=True)} ریال`** (`{to_fa_num(abs(net_settle) // 10, comma=True)} تومان`)\n"
                     )
                 else:
-                    net_settle_line = "⚖️ **حاصل کل تسویه با کارخانه:** ✅ **`۰ ریال (تسویه کامل)`**\n"
+                    net_settle_line = "⚖️ **مابه‌التفاوت نهایی:** ✅ **`۰ ریال (تسویه کامل)`**\n"
 
                 cap = (
-                    f"🏭 **فاکتور رسمی تسویه با کارخانه (با ۲۰٪ تخفیف همکاری)**\n"
+                    "🏭 **پیش‌نمایش فاکتور رسمی تسویه با کارخانه (به ترتیب سفارش + تجمیعی)**\n"
                     f"🔢 **شماره تسویه:** `#{to_fa_num(batch_id)}` | 📅 **تاریخ:** `{to_fa_num(today_j)}`\n"
-                    f"📋 **سفارش‌های تسویه‌شده ({to_fa_num(summary['orders_count'])} سفارش):** `{oids_str}`\n"
-                    f"📦 **تعداد کل لنت‌ها:** `{to_fa_num(summary['total_sets'])} دست` (`{summary['carton_summary']}`)\n"
+                    f"📋 **سفارش‌های این فاکتور ({to_fa_num(summary['orders_count'])} سفارش):** `{oids_str}`\n"
+                    f"📦 **تعداد کل لنت‌ها (همه نوع پرداخت‌ها):** `{to_fa_num(summary['total_sets'])} دست` (`{summary['carton_summary']}`)\n"
                     "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💵 **مجموع دریافتی واقعی از مشتریان:** `{to_fa_num(summary['total_customer_revenue'], comma=True)} ریال`\n"
-                    f"🏭 **جمع به قیمت لیست کارخانه:** `{to_fa_num(summary['total_factory_list'], comma=True)} ریال`\n"
-                    f"🎁 **کسر ۲۰٪ تخفیف کارخانه:** `-{to_fa_num(summary['total_factory_discount'], comma=True)} ریال`\n"
-                    f"{credit_block}"
+                    f"🏭 **کل مبلغی که باید به کارخانه داده می‌شد (۸۰٪ لیست — کل سفارشات):**\n"
+                    f"   `{to_fa_num(summary['total_factory_payable'], comma=True)} ریال`\n"
+                    f"💳 **کل مبلغ کارت کشیده شده روی کارت‌خوان شرکت ({to_fa_num(summary['credit_orders_count'])} سفارش):**\n"
+                    f"   `-{to_fa_num(summary['total_credit_swiped'], comma=True)} ریال`\n"
                     f"{net_settle_line}"
                     "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"💎 **سود خالص قطعی شما از این مجموعه:**\n"
-                    f"   **`{to_fa_num(summary['net_profit'], comma=True)} ریال`** (`{to_fa_num(summary['net_profit'] // 10, comma=True)} تومان`)\n\n"
-                    "🗄 _تمامی سفارش‌های بالا با موفقیت به بخش «بایگانی سفارشات تسویه‌شده» منتقل شدند._"
+                    f"💎 **سود خالص قطعی شما از این مجموعه:** `{to_fa_num(summary['net_profit'], comma=True)} ریال`\n\n"
+                    "❓ **آیا همه‌چیز در این فاکتور تسویه مورد تایید است و این سفارش‌ها به «🗄 بایگانی» منتقل شوند؟**\n"
+                    "_(تا زمانی که دکمه تایید زیر را نزنید، سفارش‌ها همچنان در لیست‌های فعلی باقی می‌مانند)_"
                 )
-                kb_done = InlineKeyboardMarkup(
+                kb_confirm = InlineKeyboardMarkup(
                     [
-                        [InlineKeyboardButton("🗄 مشاهده بایگانی تسویه‌شده‌ها", callback_data="acc_menu_archived:0")],
-                        [InlineKeyboardButton("💳 بازگشت به سفارشات تسویه‌نشده", callback_data="acc_menu_unsettled:0")],
-                        [InlineKeyboardButton("💚 مشاهده سفارشات بستانکار", callback_data="acc_menu_credit:0")],
-                        [InlineKeyboardButton("💼 داشبورد حسابداری", callback_data="acc_dashboard")],
+                        [
+                            InlineKeyboardButton(
+                                "✅ بله، همه‌چیز اوکیه (انتقال به بایگانی)",
+                                callback_data=f"acc_confirm_settle:{batch_id}",
+                            )
+                        ],
+                        [
+                            InlineKeyboardButton(
+                                "❌ خیر، فعلاً در لیست بماند (لغو انتقال به بایگانی)",
+                                callback_data=f"acc_cancel_settle:{batch_id}",
+                            )
+                        ],
+                        [
+                            InlineKeyboardButton("💼 بازگشت به داشبورد حسابداری", callback_data="acc_dashboard")
+                        ],
                     ]
                 )
                 await context.bot.send_document(
                     chat_id=chat_id,
                     document=io.BytesIO(pdf_bytes),
-                    filename=f"فاکتور تسویه کارخانه (۲۰ درصد تخفیف) - کد {batch_id}.pdf",
+                    filename=f"فاکتور تسویه کارخانه - کد {batch_id}.pdf",
                     caption=cap,
                     parse_mode="Markdown",
-                    reply_markup=kb_done,
+                    reply_markup=kb_confirm,
                 )
-                txt_rem, kb_rem = build_unsettled_orders_text_and_kb(page=0)
-                if not (query.message.document or query.message.photo):
-                    await query.edit_message_text(txt_rem, parse_mode="Markdown", reply_markup=kb_rem)
             except Exception as e:
                 logger.exception("Error generating factory settlement invoice")
                 await query.message.reply_text(f"❌ خطا در صدور فاکتور تسویه کارخانه: `{e}`", parse_mode="Markdown")
+            return
+
+        if data.startswith("acc_confirm_settle:"):
+            batch_id = data.split(":")[1]
+            pending = PENDING_SETTLEMENT_BATCHES.pop(str(batch_id), None)
+            if not pending:
+                await query.answer("⚠️ این فاکتور قبلاً تایید یا لغو شده است.", show_alert=True)
+                return
+            today_j = pending.get("settled_at") or get_today_jalali()
+            moved_count = 0
+            for raw_oid in pending.get("order_ids", []):
+                rec = ACCOUNTING_ORDERS.get(str(raw_oid))
+                if rec:
+                    rec["acc_status"] = "settled_archived"
+                    rec["settled_at"] = today_j
+                    rec["settlement_batch_id"] = str(batch_id)
+                    ADMIN_SELECTED_SETTLE_OIDS.discard(str(raw_oid))
+                    ADMIN_SELECTED_CREDIT_OIDS.discard(str(raw_oid))
+                    moved_count += 1
+            save_accounting_db()
+            await query.answer(f"✅ {to_fa_num(moved_count)} سفارش با موفقیت به بایگانی منتقل شدند!", show_alert=True)
+            kb_after = InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("🗄 مشاهده بایگانی تسویه‌شده‌ها", callback_data="acc_menu_archived:0")],
+                    [InlineKeyboardButton("💳 سفارشات تسویه‌نشده با کارخانه", callback_data="acc_menu_unsettled:0")],
+                    [InlineKeyboardButton("💚 سفارشات بستانکار از کارخانه", callback_data="acc_menu_credit:0")],
+                    [InlineKeyboardButton("💼 داشبورد حسابداری", callback_data="acc_dashboard")],
+                ]
+            )
+            try:
+                await query.edit_message_reply_markup(reply_markup=kb_after)
+            except Exception:
+                pass
+            await query.message.reply_text(
+                f"✅ **تسویه کد `#{to_fa_num(batch_id)}` تایید شد و تعداد `{to_fa_num(moved_count)} سفارش` با موفقیت به «🗄 بایگانی سفارشات تسویه‌شده» منتقل گردید.**",
+                parse_mode="Markdown",
+                reply_markup=kb_after,
+            )
+            return
+
+        if data.startswith("acc_cancel_settle:"):
+            batch_id = data.split(":")[1]
+            PENDING_SETTLEMENT_BATCHES.pop(str(batch_id), None)
+            await query.answer("❌ انتقال به بایگانی لغو شد؛ سفارش‌ها در لیست‌های فعلی باقی ماندند.", show_alert=True)
+            kb_back = InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("💳 بازگشت به سفارشات تسویه‌نشده", callback_data="acc_menu_unsettled:0")],
+                    [InlineKeyboardButton("💚 بازگشت به سفارشات بستانکار", callback_data="acc_menu_credit:0")],
+                    [InlineKeyboardButton("💼 داشبورد حسابداری", callback_data="acc_dashboard")],
+                ]
+            )
+            try:
+                await query.edit_message_reply_markup(reply_markup=kb_back)
+            except Exception:
+                pass
+            await query.message.reply_text(
+                f"ℹ️ **انتقال سفارش‌های فاکتور `#{to_fa_num(batch_id)}` به بایگانی لغو شد.**\nتمامی سفارش‌ها بدون تغییر در بخش‌های «تسویه‌نشده با کارخانه» و «بستانکار» باقی ماندند.",
+                parse_mode="Markdown",
+                reply_markup=kb_back,
+            )
             return
 
         if data.startswith("acc_menu_archived:"):
