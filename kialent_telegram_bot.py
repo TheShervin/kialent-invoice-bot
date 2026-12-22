@@ -672,11 +672,16 @@ def parse_admin_discount_input(raw_text: str, mode: str, subtotal: int) -> tuple
         return "amount", amt
 
 
-def normalize_factory_and_wholesale_price(raw_price: int, is_raw_factory_sheet: bool = False) -> tuple:
+def normalize_factory_and_wholesale_price(
+    raw_price: int,
+    is_raw_factory_sheet: bool = False,
+    is_wholesale_price: bool = False,
+) -> tuple:
     """
     محاسبه دقیق (قیمت لیست کارخانه به ریال، قیمت عمده با +۲۱٪ به ریال، قیمت خرید از کارخانه با ۲۰٪ تخفیف به ریال):
-    - اگر عدد ورودی در گوگل‌شیت به «تومان» باشد (مثلاً 668,000 تومان تا 4,500,000 تومان)، خودکار × ۱۰ می‌شود تا به ریال (6,680,000 ریال) تبدیل گردد.
-    - اگر عدد ورودی از قبل دارای +۲۱٪ باشد (مثلاً 8,082,800 ریال که تقسیم بر ۱.۲۱ مضرب رند ۱۰,۰۰۰ ریال می‌شود)، قیمت کارخانه از تقسیم بر ۱.۲۱ به دست می‌آید.
+    - اگر عدد ورودی در گوگل‌شیت کارخانه به «تومان» باشد (مثلاً 668,000 تا 4,500,000 تومان)، خودکار × ۱۰ می‌شود تا به ریال تبدیل گردد.
+    - اگر is_wholesale_price=True باشد (مثل اکسل محلی ذخیره شده با ستون «قیمت عمده»)، قیمت ورودی مستقیماً قیمت عمده (+۲۱٪) است و دیگر دوباره × ۱.۲۱ نمی‌شود.
+    - در حالت تشخیص خودکار نیز برای قیمت‌های رند کارخانه (مثل 12,000,000 -> 14,520,000 ریال) بدون خطای ضرب مجدد تشخیص داده می‌شود.
     خروجی: (factory_list_price, wholesale_price, factory_payable_price)
     """
     if raw_price is None:
@@ -685,17 +690,26 @@ def normalize_factory_and_wholesale_price(raw_price: int, is_raw_factory_sheet: 
     if p <= 0:
         return None, None, None
 
+    markup_mult = 1.0 + ADMIN_MARKUP_PCT / 100.0
+
     # تبدیل خودکار تومان به ریال برای اعداد گوگل‌شیت کارخانه (مثلاً 668,000 تومان -> 6,680,000 ریال)
-    if 100000 <= p <= 4500000:
+    if not is_wholesale_price and (100000 <= p <= 4500000):
         p = p * 10
 
-    div_121 = int(round(p / (1.0 + ADMIN_MARKUP_PCT / 100.0)))
-    if not is_raw_factory_sheet and (p % 1000 != 0) and (div_121 % 1000 == 0):
-        factory_price = div_121
-        wholesale_price = p
-    else:
+    if is_raw_factory_sheet:
         factory_price = p
-        wholesale_price = int(round(factory_price * (1.0 + ADMIN_MARKUP_PCT / 100.0)))
+        wholesale_price = int(round(factory_price * markup_mult))
+    elif is_wholesale_price:
+        wholesale_price = p
+        factory_price = int(round(p / markup_mult))
+    else:
+        div_121 = int(round(p / markup_mult))
+        if int(round(div_121 * markup_mult)) == p and (div_121 % 10000 == 0):
+            factory_price = div_121
+            wholesale_price = p
+        else:
+            factory_price = p
+            wholesale_price = int(round(factory_price * markup_mult))
 
     factory_payable_price = int(round(factory_price * (1.0 - FACTORY_DISCOUNT_PCT / 100.0)))
     return factory_price, wholesale_price, factory_payable_price
@@ -709,7 +723,9 @@ def get_item_factory_prices(item: dict) -> tuple:
         return int(f_list), int(f_pay)
 
     base_w = item.get("base_unit_price") or item.get("unit_price") or 0
-    f_list_calc, _, f_pay_calc = normalize_factory_and_wholesale_price(base_w, is_raw_factory_sheet=False)
+    f_list_calc, _, f_pay_calc = normalize_factory_and_wholesale_price(
+        base_w, is_raw_factory_sheet=False, is_wholesale_price=True
+    )
     f_list_calc = f_list_calc or 0
     f_pay_calc = f_pay_calc or 0
     item["factory_unit_price"] = f_list_calc
@@ -1157,7 +1173,11 @@ def write_catalog_to_excel(catalog: list, excel_path: str):
     wb.save(excel_path)
 
 
-def _parse_rows_matrix_to_catalog(rows_matrix: list) -> list:
+def _parse_rows_matrix_to_catalog(
+    rows_matrix: list,
+    is_raw_factory_sheet: bool = False,
+    is_wholesale_sheet: bool = None,
+) -> list:
     """
     استخراج هوشمند ردیف‌های لنت از ماتریس سطرها (اکسل یا CSV شیت «لیست قیمت»):
     - چه ستون «ردیف» در ستون اول باشد (مثل شیت «لیست قیمت» گوگل‌شیت) و چه در ستون دوم
@@ -1177,6 +1197,16 @@ def _parse_rows_matrix_to_catalog(rows_matrix: list) -> list:
             return val if val > 0 else None
         except ValueError:
             return None
+
+    if is_wholesale_sheet is None and not is_raw_factory_sheet:
+        # تشخیص خودکار هدر فایل اکسل محلی («قیمت عمده») تا هیچ‌گاه دوباره +۲۱٪ اعمال نشود
+        header_sample = " ".join(
+            str(v)
+            for row in rows_matrix[:6]
+            for v in row[:10]
+            if v is not None
+        )
+        is_wholesale_sheet = ("قیمت عمده" in header_sample)
 
     catalog = []
     for row_vals in rows_matrix:
@@ -1216,8 +1246,16 @@ def _parse_rows_matrix_to_catalog(rows_matrix: list) -> list:
         raw_no = parse_price_cell(after_cols[0]) if len(after_cols) >= 1 else None
         raw_yes = parse_price_cell(after_cols[1]) if len(after_cols) >= 2 else None
 
-        f_no, w_no, fpay_no = normalize_factory_and_wholesale_price(raw_no)
-        f_yes, w_yes, fpay_yes = normalize_factory_and_wholesale_price(raw_yes)
+        f_no, w_no, fpay_no = normalize_factory_and_wholesale_price(
+            raw_no,
+            is_raw_factory_sheet=is_raw_factory_sheet,
+            is_wholesale_price=bool(is_wholesale_sheet),
+        )
+        f_yes, w_yes, fpay_yes = normalize_factory_and_wholesale_price(
+            raw_yes,
+            is_raw_factory_sheet=is_raw_factory_sheet,
+            is_wholesale_price=bool(is_wholesale_sheet),
+        )
         box_q = get_box_qty_for_item(row_id_val, name_str)
 
         catalog.append(
@@ -1237,19 +1275,31 @@ def _parse_rows_matrix_to_catalog(rows_matrix: list) -> list:
     return catalog
 
 
-def _parse_worksheet_to_catalog(ws) -> list:
+def _parse_worksheet_to_catalog(
+    ws, is_raw_factory_sheet: bool = False, is_wholesale_sheet: bool = None
+) -> list:
     rows_matrix = []
     for r in range(1, ws.max_row + 1):
         rows_matrix.append([ws.cell(r, c).value for c in range(1, min(12, ws.max_column + 1))])
-    return _parse_rows_matrix_to_catalog(rows_matrix)
+    return _parse_rows_matrix_to_catalog(
+        rows_matrix,
+        is_raw_factory_sheet=is_raw_factory_sheet,
+        is_wholesale_sheet=is_wholesale_sheet,
+    )
 
 
-def _parse_csv_bytes_to_catalog(csv_bytes: bytes) -> list:
+def _parse_csv_bytes_to_catalog(
+    csv_bytes: bytes, is_raw_factory_sheet: bool = False, is_wholesale_sheet: bool = None
+) -> list:
     import csv
     text = csv_bytes.decode("utf-8-sig", errors="replace")
     reader = csv.reader(io.StringIO(text))
     rows_matrix = [row for row in reader]
-    return _parse_rows_matrix_to_catalog(rows_matrix)
+    return _parse_rows_matrix_to_catalog(
+        rows_matrix,
+        is_raw_factory_sheet=is_raw_factory_sheet,
+        is_wholesale_sheet=is_wholesale_sheet,
+    )
 
 
 def _ensure_updated_price_sheet_catalog(parsed_cat: list) -> list:
@@ -1288,7 +1338,7 @@ def sync_catalog_from_factory_gsheet(target_excel_path: str = None) -> tuple:
         try:
             resp_csv = requests.get(csv_url, timeout=15)
             if resp_csv.status_code == 200 and resp_csv.content:
-                cand = _parse_csv_bytes_to_catalog(resp_csv.content)
+                cand = _parse_csv_bytes_to_catalog(resp_csv.content, is_raw_factory_sheet=True)
                 if len(cand) >= 50:
                     parsed_cat = cand
                     break
@@ -1302,7 +1352,7 @@ def sync_catalog_from_factory_gsheet(target_excel_path: str = None) -> tuple:
             if resp.status_code == 200 and resp.content:
                 wb_gs = openpyxl.load_workbook(io.BytesIO(resp.content), data_only=True)
                 ws_gs = _select_price_list_worksheet(wb_gs)
-                cand = _parse_worksheet_to_catalog(ws_gs)
+                cand = _parse_worksheet_to_catalog(ws_gs, is_raw_factory_sheet=True)
                 if len(cand) >= 50:
                     parsed_cat = cand
             else:
@@ -2011,7 +2061,10 @@ def build_single_verified_item(matched: dict, qty: int, with_shim: bool, order_m
         display_name += " با شیم"
 
     box_q = matched.get("box_qty") or get_box_qty_for_item(matched["row_id"], matched["name"])
-    f_list, _, f_pay = normalize_factory_and_wholesale_price(base_unit_price)
+    f_list = matched.get("factory_price_with_shim") if with_shim else matched.get("factory_price_no_shim")
+    f_pay = matched.get("factory_payable_with_shim") if with_shim else matched.get("factory_payable_no_shim")
+    if not f_list or not f_pay:
+        f_list, _, f_pay = normalize_factory_and_wholesale_price(base_unit_price, is_wholesale_price=True)
     return {
         "row_id": matched["row_id"],
         "wva": matched["wva"],
@@ -2110,7 +2163,10 @@ def validate_and_price_order(parsed: dict, catalog: list, source_text: str = "",
         if with_shim and "شیم" not in display_name:
             display_name += " با شیم"
 
-        f_list, _, f_pay = normalize_factory_and_wholesale_price(base_unit_price)
+        f_list = matched.get("factory_price_with_shim") if with_shim else matched.get("factory_price_no_shim")
+        f_pay = matched.get("factory_payable_with_shim") if with_shim else matched.get("factory_payable_no_shim")
+        if not f_list or not f_pay:
+            f_list, _, f_pay = normalize_factory_and_wholesale_price(base_unit_price, is_wholesale_price=True)
         verified_items.append(
             {
                 "row_id": matched["row_id"],
